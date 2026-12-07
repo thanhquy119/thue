@@ -47,7 +47,7 @@ function inferFirstDate(value: string) {
   return match ? parseOfficialDate(match[0]) : null;
 }
 
-function inferType(number: string) {
+export function governmentNumberType(number: string) {
   if (/\/NĐ-CP$/iu.test(number)) return "Nghị định";
   if (/\/TT-BTC$/iu.test(number)) return "Thông tư";
   if (/\/NQ-CP$/iu.test(number)) return "Nghị quyết";
@@ -57,7 +57,7 @@ function inferType(number: string) {
   return "Văn bản pháp luật";
 }
 
-function inferIssuer(number: string) {
+export function governmentNumberIssuer(number: string) {
   if (/\/(?:TT|QĐ|CV)-BTC$/iu.test(number)) return "Bộ Tài chính";
   if (/\/(?:NĐ-CP|NQ-CP)$/iu.test(number)) return "Chính phủ";
   if (/\/QĐ-TTg$/iu.test(number)) return "Thủ tướng Chính phủ";
@@ -76,6 +76,13 @@ export function governmentResultRow(html: string, position: number) {
   const row = html.slice(start, end);
   const references = new Set([...row.matchAll(/(?:docid|docId)=(\d+)/giu)].map((match) => match[1]));
   return references.size === 1 ? stripTags(row) : "";
+}
+
+export function governmentResultTitle(row: string, anchor: string, number: string) {
+  const summary = row.replace(number, "").replace(/^\s*(?:\d{1,2}[/.-]\d{1,2}[/.-]\d{4}\s*)?/u, "").trim();
+  const numericAnchor = anchor.replace(number, "").replace(/[\d/.-]+/gu, "").trim();
+  if (!numericAnchor && /\p{L}{3,}/u.test(summary)) return summary;
+  return anchor || `Văn bản số ${number}`;
 }
 
 export function parseLatestGovernmentTaxDocuments(
@@ -103,15 +110,15 @@ export function parseLatestGovernmentTaxDocuments(
     if (!number || seen.has(number) || !TAX_TOPIC.test(`${anchor} ${row}`)) continue;
 
     seen.add(number);
-    const type = inferType(number);
+    const type = governmentNumberType(number);
     const officialMetadata = extractOfficialMetadataFromText(row, number);
-    const title = officialMetadata.title || (anchor !== number ? anchor : row) || `Văn bản số ${number}`;
+    const title = officialMetadata.title || governmentResultTitle(row, anchor, number);
 
     documents.push({
       number,
       title,
       type,
-      issuer: inferIssuer(number),
+      issuer: governmentNumberIssuer(number),
       issuedDate: officialMetadata.issuedDate ?? inferFirstDate(row),
       effectiveDate: officialMetadata.effectiveDate,
       officialPageUrl,
@@ -141,8 +148,8 @@ export function parseLatestGazetteTaxDocuments(html: string, baseUrl: string): D
     documents.push({
       number,
       title,
-      type: inferType(number),
-      issuer: inferIssuer(number),
+      type: governmentNumberType(number),
+      issuer: governmentNumberIssuer(number),
       issuedDate: attributes.issuedDate,
       effectiveDate: attributes.effectiveDate,
       officialPageUrl: url.href,
@@ -157,7 +164,7 @@ async function latestPublicationHtml(url: string) {
   const response = await fetch(url, {
     cache: "no-store",
     signal: AbortSignal.timeout(7_000),
-    headers: { "user-agent": "Thuế Rõ legal discovery/1.0", "accept-language": "vi-VN,vi;q=0.9" },
+    headers: { "user-agent": "ThueRoLegalDiscovery/1.1", "accept-language": "vi-VN,vi;q=0.9" },
   });
   if (!response.ok) throw new Error(`Danh sách văn bản trả HTTP ${response.status}.`);
   return response.text();

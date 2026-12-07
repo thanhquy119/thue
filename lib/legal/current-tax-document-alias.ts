@@ -1,3 +1,5 @@
+import { extractExactLegalNumber } from "./durable-document-lookup-core.ts";
+import { legalIdentifier } from "./legal-effectivity.ts";
 import { extractSearchHint, normalizeLegalQuery } from "./query.ts";
 import { CURRENT_TAX_DOCUMENT_NUMBERS } from "./recent-tax-discovery-core.ts";
 
@@ -33,6 +35,7 @@ function issuerMatches(normalized: string, number: string) {
  */
 export function currentTaxDocumentCandidates(query: string) {
   const hint = extractSearchHint(query);
+  const explicit = extractExactLegalNumber(query);
   const normalized = normalizeLegalQuery(query);
   if (!hint.number) return [];
 
@@ -41,6 +44,7 @@ export function currentTaxDocumentCandidates(query: string) {
 
   return CURRENT_TAX_DOCUMENT_NUMBERS.filter((number) => {
     if (NON_SUBSTANTIVE_TAX_DOCUMENTS.has(number)) return false;
+    if (explicit) return legalIdentifier(explicit) === legalIdentifier(number);
     const [candidateNumber, candidateYear] = number.split("/");
     if (candidateNumber !== hint.number) return false;
     if (hint.year && candidateYear !== hint.year) return false;

@@ -6,7 +6,7 @@ import { checkCandidateEffectivity } from "./official-effectivity-fetch.ts";
 import { normalizeLegalQuery } from "./query.ts";
 import type { SearchCandidate, TaxSearchResponse } from "./types.ts";
 
-const recentDocuments = unstable_cache(discoverBroadTaxDocuments, ["tax-recent-publications-v1"], {
+const recentDocuments = unstable_cache(discoverBroadTaxDocuments, ["tax-recent-publications-v2"], {
   revalidate: 120,
   tags: ["tax-recent-publications"],
 });

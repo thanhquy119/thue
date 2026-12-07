@@ -1,4 +1,4 @@
-import { governmentResultRow } from "./latest-government-tax-feed.ts";
+import { governmentNumberIssuer, governmentNumberType, governmentResultRow, governmentResultTitle } from "./latest-government-tax-feed.ts";
 import { LEGAL_NUMBER_PATTERN } from "./durable-document-lookup-core.ts";
 import { createHash } from "node:crypto";
 import { extractSearchHint, normalizeLegalQuery } from "./query";
@@ -267,6 +267,8 @@ function mergeSources(groups: OnlineLegalSource[][]) {
 }
 
 function inferDocumentType(number: string, value: string) {
+  const numberedType = governmentNumberType(number);
+  if (numberedType !== "Văn bản pháp luật") return numberedType;
   const normalized = normalizeLegalQuery(`${number} ${value}`);
   if (normalized.includes("nd-cp") || normalized.includes("nghi dinh")) return "Nghị định";
   if (normalized.includes("tt-") || normalized.includes("thong tu")) return "Thông tư";
@@ -277,6 +279,8 @@ function inferDocumentType(number: string, value: string) {
 }
 
 function inferIssuer(number: string, value: string) {
+  const numberedIssuer = governmentNumberIssuer(number);
+  if (numberedIssuer) return numberedIssuer;
   const normalized = normalizeLegalQuery(`${number} ${value}`);
   if (normalized.includes("tt-btc") || normalized.includes("bo tai chinh")) return "Bộ Tài chính";
   if (normalized.includes("nd-cp") || normalized.includes("chinh phu")) return "Chính phủ";
@@ -318,7 +322,7 @@ function parseGovernmentResults(html: string, hint: string): OnlineLegalSource[]
     const type = inferDocumentType(number, combined);
     rows.push({
       id: `government-${createHash("sha256").update(url).digest("hex").slice(0, 20)}`,
-      title,
+      title: number ? governmentResultTitle(snippet, title, number) : title,
       url,
       snippet: snippet || "Kết quả từ Hệ thống văn bản Chính phủ.",
       score: exact ? 4.8 : related ? 1.8 : 0.65,

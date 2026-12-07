@@ -33,3 +33,8 @@ test("short aliases exclude internal tax-sector administration documents", () =>
   assert.equal(resolveCurrentTaxDocumentNumber("đọc nghị định 256"), null);
   assert.deepEqual(currentTaxDocumentCandidates("mở nghị định 256"), []);
 });
+
+test("never rewrites an exact number that names a different issuing authority", () => {
+  assert.equal(resolveCurrentTaxDocumentNumber("89/2026/TT-BYT"), null);
+  assert.equal(resolveCurrentTaxDocumentNumber("90/2026/TT-BTC"), "90/2026/TT-BTC");
+});

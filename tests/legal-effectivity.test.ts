@@ -4,7 +4,7 @@ import { inactiveLegalStatus, knownInactiveLegalNumber, legalStatusOnDate, offic
 import { extractExactLegalNumber } from "../lib/legal/durable-document-lookup-core.ts";
 import { parseOfficialEffectivityPage, registryResultUrls } from "../lib/legal/official-effectivity-pages.ts";
 import { extractSearchHint } from "../lib/legal/query.ts";
-import { parseLatestGazetteTaxDocuments, parseLatestGovernmentTaxDocuments } from "../lib/legal/latest-government-tax-feed.ts";
+import { discoverLatestGovernmentTaxDocuments, parseLatestGazetteTaxDocuments, parseLatestGovernmentTaxDocuments } from "../lib/legal/latest-government-tax-feed.ts";
 
 test("status uses explicit identity metadata and Vietnam dates at the midnight boundary", () => {
   const fields = officialEffectivityFromFields("| Hiệu lực: Còn hiệu lực | Ngày có hiệu lực | 01/01/2025 | Ngày hết hiệu lực | 01/12/2026 |");
@@ -61,4 +61,14 @@ test("reads registry attributes only after matching the record's own identifier"
     <a href="//example.com/TW/Pages/vbpq-toanvan.aspx?ItemID=13">Thông tư 10/2020/TT-BTC</a>
     <a href="/TW/Pages/vbpq-toanvan.aspx?ItemID=123&amp;Keyword=TT-BTC">Thông tư 10/2020/TT-BTC</a>
   `, "10/2020/TT-BTC"), [url, "https://vbpl.moj.gov.vn/TW/Pages/vbpq-thuoctinh.aspx?ItemID=12"]);
+});
+
+test("the live feed sends valid HTTP headers before processing Gazette rows", async (context) => {
+  context.mock.method(globalThis, "fetch", async (input: string, init: RequestInit) => {
+    assert.doesNotThrow(() => new Headers(init.headers));
+    return new Response(input.includes("congbao.chinhphu.vn")
+      ? '<a href="/van-ban/thong-tu-155.htm">Thông tư số 155/2026/TT-BTC về thuế</a><p>Ban hành: 15/11/2026</p>' : "");
+  });
+  const recent = await discoverLatestGovernmentTaxDocuments();
+  assert.ok(recent.some((entry) => entry.number === "155/2026/TT-BTC"));
 });
