@@ -9,7 +9,7 @@ import {
 const LATEST_GOVERNMENT_DOCUMENTS_URL =
   "https://vanban.chinhphu.vn/he-thong-van-ban?classid=1&mode=1&orggroupid=2";
 const LATEST_GAZETTE_URLS = [
-  "https://congbao.chinhphu.vn/van-ban-dang-cong-bao",
+  "https://congbao.chinhphu.vn/van-ban-dang-cong-bao.htm",
   "https://congbao.chinhphu.vn/van-ban-dang-cong-bao/bo-tai-chinh-c10.htm",
 ];
 const TAX_TOPIC =

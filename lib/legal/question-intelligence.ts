@@ -121,6 +121,12 @@ export function clarificationForTaxQuestion(query: string, plan = analyzeTaxQues
   const asksDeadline = plan.intents.includes("thời hạn khai, nộp và xử lý");
   const asksFiling = plan.intents.includes("khai thuế, hồ sơ và mẫu biểu");
 
+  const asksHouseholdLiability = /\b(?:ho kinh doanh|ca nhan kinh doanh)\b/u.test(plan.normalized) &&
+    /\b(?:co phai nop thue|phai dong thue|co phai dong thue|nop thue khong|dong thue khong)\b/u.test(plan.normalized);
+  const hasAnAmount = /\b\d[\d.,]*\s*(?:trieu|ty|nghin|ngan|dong|vnd)\b/u.test(plan.normalized);
+  if (asksHouseholdLiability && !hasAnAmount) {
+    return "Để xác định hộ kinh doanh có phải nộp thuế trong trường hợp này, vui lòng cho biết doanh thu, năm tính thuế và hoạt động kinh doanh. Nếu nêu doanh thu theo tháng, hãy cho biết số tháng hoạt động trong năm.";
+  }
   if (asksRate && !plan.taxAreas.length && !plan.subjects.length) {
     return "Để xác định đúng mức thuế, vui lòng cho biết loại thuế, đối tượng nộp thuế, hoạt động phát sinh và kỳ tính thuế cần áp dụng.";
   }

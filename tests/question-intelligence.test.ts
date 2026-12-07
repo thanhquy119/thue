@@ -60,6 +60,11 @@ test("asks for clarification when a tax-rate question is too vague", () => {
   assert.match(message ?? "", /đối tượng/i);
 });
 
+test("asks for the facts needed for a household tax-liability conclusion", () => {
+  assert.match(clarificationForTaxQuestion("Hộ kinh doanh có phải nộp thuế không?") ?? "", /doanh thu.*năm tính thuế/iu);
+  assert.equal(clarificationForTaxQuestion("Hộ kinh doanh doanh thu 500 triệu có phải nộp thuế không?"), null);
+});
+
 test("enriches current questions with effective-law context", () => {
   const query = "Hộ kinh doanh doanh thu 500 triệu có phải nộp thuế không?";
   const enriched = enrichTaxQuestion(query, analyzeTaxQuestion(query), new Date("2026-07-21T00:00:00Z"));

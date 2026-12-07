@@ -526,6 +526,9 @@ export default function Home() {
             <article className="emptyResult">
               <h2>Chưa thể hiển thị toàn văn</h2>
               <p>{result.direct_answer}</p>
+              {result.query_normalized === "van ban thue moi nhat" ? (
+                <a className="sourceLink" href="https://congbao.chinhphu.vn/van-ban-dang-cong-bao/bo-tai-chinh-c10.htm" target="_blank" rel="noreferrer">Xem văn bản Bộ Tài chính trên Công báo ↗</a>
+              ) : null}
             </article>
           )}
 
