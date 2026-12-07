@@ -97,10 +97,43 @@ Mẫu số 01
   const result = prepareDocumentForPresentation(documentWithText(text));
   assert.equal(result.official_text, text);
   assert.deepEqual(result.provisions.map(({ identifier, presentation_kind }) => [identifier, presentation_kind]), [
-    ["Điều 17", undefined], ["Phần ký và nơi nhận", "signature"], ["Phụ lục I", "appendix"], ["Phụ lục II", "appendix"],
+    ["Điều 17", undefined], ["Phần ký và nơi nhận", "signature"], ["Phụ lục I", "appendix"], ["Phụ lục II", "form"],
   ]);
   assert.equal(result.provisions[0].official_text, "Các cơ quan thi hành văn bản.");
   assert.match(result.provisions[1].official_text, /^TM\. CHÍNH PHỦ/u);
   assert.match(result.provisions[2].official_text, /^Danh mục ngành đào tạo/u);
   assert.match(result.provisions[3].official_text, /Mẫu số 01/u);
+});
+
+test("standalone forms after the signer end the signature, but references inside an article do not", () => {
+  const text = `Điều 1. Biểu mẫu
+Mẫu số 01/CNKD được dùng khi khai thuế.
+
+Điều 2. Thi hành
+KT. BỘ TRƯỞNG
+THỨ TRƯỞNG
+Cao Anh Tuấn
+
+Mẫu số: 01/TKN-CNKD
+(Kèm theo Thông tư số 50/2026/TT-BTC)
+CỘNG HOÀ XÃ HỘI CHỦ NGHĨA VIỆT NAM
+Độc lập - Tự do - Hạnh phúc
+THÔNG BÁO DOANH THU/TỜ KHAI THUẾ NĂM
+□ Hộ kinh doanh
+
+Mẫu số: 02/BK-KTBĐS
+(Kèm theo Thông tư số 50/2026/TT-BTC
+
+Ngày 13/5/2026 của Bộ trưởng Bộ Tài chính)
+Phụ lục
+BẢNG KÊ CHI TIẾT CÁ NHÂN CHO THUÊ BẤT ĐỘNG SẢN
+[01] Tổ chức khai thuế thay`;
+  const { provisions } = prepareDocumentForPresentation(documentWithText(text));
+  assert.deepEqual(provisions.map(({ identifier }) => identifier), [
+    "Điều 1", "Điều 2", "Phần ký và nơi nhận", "Mẫu số: 01/TKN-CNKD", "Mẫu số: 02/BK-KTBĐS",
+  ]);
+  assert.match(provisions[0].official_text, /được dùng khi khai thuế/u);
+  assert.equal(provisions[2].official_text, "KT. BỘ TRƯỞNG\nTHỨ TRƯỞNG\nCao Anh Tuấn");
+  assert.match(provisions[3].official_text, /□ Hộ kinh doanh/u);
+  assert.match(provisions[4].official_text, /\[01\] Tổ chức khai thuế thay/u);
 });

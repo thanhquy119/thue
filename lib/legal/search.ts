@@ -4,6 +4,7 @@ import { inactiveLegalStatus, knownInactiveLegalNumber, legalIdentifier, vietnam
 import { checkDocumentEffectivity } from "./official-effectivity-fetch.ts";
 import { inferEffectiveDateFromLegalText, parseOfficialDate } from "./official-document-metadata.ts";
 import { hasUsableLegalDocumentText, looksLikeGovernmentPortalShell } from "./document-quality.ts";
+import { governmentNumberIssuer, governmentNumberType } from "./latest-government-tax-feed";
 import { unstable_cache } from "next/cache";
 import { answerFromOfficialEvidence, discoverOfficialSources, GeminiUnavailableError } from "./gemini";
 import { extractFromUrl, parseLegalHierarchy, slugifyDocument } from "./ingestion";
@@ -76,8 +77,8 @@ function sourceCandidate(source: OnlineLegalSource): SearchCandidate {
     id: source.id,
     number: number.replace(/\s+/g, ""),
     title: source.title,
-    type: source.document_type || inferType(number, source.title),
-    issuer: source.issuer || "Chưa xác định cơ quan ban hành",
+    type: governmentNumberType(number, source.document_type || inferType(number, source.title)),
+    issuer: governmentNumberIssuer(number) || source.issuer || "Chưa xác định cơ quan ban hành",
     issued_date: source.issued_date || null,
     source_url: source.url,
     source_label: source.source_label,
@@ -195,8 +196,8 @@ const cachedDocumentFromSource = unstable_cache(
       id: slugifyDocument(`${number}-${url}`),
       number,
       title: cleanTitle(title, number),
-      type: inferType(number, title),
-      issuer: inferIssuer(extracted.officialText),
+      type: governmentNumberType(number, inferType(number, title)),
+      issuer: governmentNumberIssuer(number) || inferIssuer(extracted.officialText),
       issued_date: issuedDate,
       effective_date: effectiveDate,
       status: inferStatus(effectiveDate),

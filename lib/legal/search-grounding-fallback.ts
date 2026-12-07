@@ -1,5 +1,6 @@
 import { createHash } from "node:crypto";
 import { isAllowedLegalSource } from "./ingestion.ts";
+import { governmentNumberIssuer, governmentNumberType } from "./latest-government-tax-feed.ts";
 import type { OnlineLegalSource } from "./types.ts";
 
 type GroundingChunk = {
@@ -135,6 +136,8 @@ function inferDocumentType(number: string, title: string) {
 }
 
 function inferIssuer(number: string, title: string, url: string) {
+  const numberedIssuer = governmentNumberIssuer(number);
+  if (numberedIssuer) return numberedIssuer;
   const value = `${number} ${title} ${url}`.toLocaleLowerCase("vi");
   if (/tt-btc|bộ tài chính|mof\.gov\.vn/iu.test(value)) return "Bộ Tài chính";
   if (/nđ-cp|nd-cp|chính phủ|chinhphu\.vn/iu.test(value)) return "Chính phủ";
@@ -263,7 +266,7 @@ function sourceFromGrounding(url: string, title: string, model: string): OnlineL
     source_label: `Google Search Grounding (${model}) → nguồn chính thức`,
     previewable: true,
     document_number: number,
-    document_type: inferDocumentType(number ?? "", safeTitle),
+    document_type: governmentNumberType(number ?? "", inferDocumentType(number ?? "", safeTitle)),
     issuer: inferIssuer(number ?? "", safeTitle, url),
   };
 }

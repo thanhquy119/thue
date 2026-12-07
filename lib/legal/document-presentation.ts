@@ -1,16 +1,33 @@
-import { appendixHeading, signatureStart } from "./reader-layout.ts";
+import { appendixHeading, formHeading, signatureStart } from "./reader-layout.ts";
 import { normalizeLegalDocumentText } from "./legal-text-normalization.ts";
 import type { DocumentDetail, ProvisionDetail } from "./types.ts";
 
 const ARTICLE_PATTERN = /^\s*Điều\s+(\d+[a-zA-Z]?)\s*[.:]?\s*([^\n]*)$/gimu;
 
-function appendixStarts(text: string, from: number) {
-  return [...text.matchAll(/^.*$/gmu)]
-    .filter((match) => (match.index ?? 0) >= from)
-    .flatMap((match) => {
-      const heading = appendixHeading(match[0].trim());
-      return heading ? [{ index: match.index!, length: match[0].length, ...heading }] : [];
-    });
+function attachmentStarts(text: string, from: number) {
+  const starts: { index: number; length: number; identifier: string; rest: string; heading?: string; kind: "appendix" | "form" }[] = [];
+  let inTable = false;
+  for (const match of text.matchAll(/^.+$/gmu)) {
+    const line = match[0].trim();
+    if (line === "[/TABLE]") inTable = false;
+    if (line === "[TABLE]") inTable = true;
+    if (match.index < from || inTable) continue;
+    const appendix = appendixHeading(line);
+    const form = appendix ? null : formHeading(line, text.slice(match.index + match[0].length, match.index + match[0].length + 600));
+    const heading = appendix ?? form;
+    if (heading) {
+      const previous = starts.at(-1);
+      const precedingText = previous ? text.slice(previous.index + previous.length, match.index).trim() : "";
+      if (form && previous?.kind === "appendix" && !previous.rest && !precedingText) {
+        previous.kind = "form";
+        continue;
+      }
+      if (appendix?.identifier === "Phụ lục" && !appendix.rest && previous?.kind === "form"
+        && /^(?:\(\s*(?:Kèm theo|Ban hành kèm theo)[^)]*\))?$/iu.test(precedingText)) continue;
+      starts.push({ index: match.index, length: match[0].length, kind: appendix ? "appendix" : "form", ...heading });
+    }
+  }
+  return starts;
 }
 
 function normalizeText(value: string) {
@@ -36,7 +53,7 @@ function tailProvisions(document: DocumentDetail, tail: string, startOrder: numb
   const normalized = normalizeText(tail);
   if (!normalized) return [];
 
-  const starts = appendixStarts(normalized, 0);
+  const starts = attachmentStarts(normalized, 0);
   const signatureText = normalizeText(normalized.slice(0, starts[0]?.index ?? normalized.length));
   const provisions: ProvisionDetail[] = [];
 
@@ -57,16 +74,16 @@ function tailProvisions(document: DocumentDetail, tail: string, startOrder: numb
   for (const [index, entry] of starts.entries()) {
     const start = entry.index + entry.length;
     const end = starts[index + 1]?.index ?? normalized.length;
-    const preferredId = existingId(document, "other", entry.identifier, `appendix-${index + 1}`);
+    const preferredId = existingId(document, "other", entry.identifier, `${entry.kind}-${index + 1}`);
     const id = ids.has(preferredId) ? `${preferredId}-${index + 1}` : preferredId;
     ids.add(id);
     provisions.push({
       id,
       type: "other",
-      presentation_kind: "appendix",
+      presentation_kind: entry.kind,
       identifier: entry.identifier,
       article: null,
-      heading: null,
+      heading: entry.heading ?? null,
       official_text: normalizeText([entry.rest, normalized.slice(start, end)].filter(Boolean).join("\n")),
       order_index: startOrder + (index + 1) * 100,
     });
@@ -94,11 +111,14 @@ export function rebuildPresentationProvisions(document: DocumentDetail): Provisi
   const initialArticles = matchesArticles(text);
   if (!text) return document.provisions;
 
-  const firstArticleStart = initialArticles[0]?.index ?? 0;
-  const sample = text.slice(firstArticleStart);
+  // An attachment can have its own Điều headings. Locate the first attachment
+  // independently, then look for the document's signature only before it.
+  const attachment = attachmentStarts(text, 0)[0]?.index;
+  const initialArticleStart = initialArticles[0]?.index ?? 0;
+  const firstArticleStart = initialArticleStart < (attachment ?? Infinity) ? initialArticleStart : 0;
+  const sample = text.slice(firstArticleStart, attachment);
   const signature = signatureStart(sample);
-  const appendix = appendixStarts(text, firstArticleStart)[0]?.index;
-  const boundaries = [signature >= 0 ? firstArticleStart + signature : undefined, appendix]
+  const boundaries = [signature >= 0 ? firstArticleStart + signature : undefined, attachment]
     .filter((index): index is number => index != null);
   const splitAt = boundaries.length ? Math.min(...boundaries) : -1;
   const mainText = splitAt >= 0 ? normalizeText(text.slice(0, splitAt)) : text;

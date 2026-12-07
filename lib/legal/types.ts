@@ -37,7 +37,7 @@ export type ProvisionDetail = {
   id: string;
   type: "preamble" | "chapter" | "section" | "article" | "other";
   identifier: string | null;
-  presentation_kind?: "signature" | "appendix";
+  presentation_kind?: "signature" | "appendix" | "form";
   article: string | null;
   heading: string | null;
   official_text: string;

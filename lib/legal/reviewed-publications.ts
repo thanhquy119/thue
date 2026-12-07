@@ -8,6 +8,28 @@ function download(id: string, filename: string) {
 
 const reviewedPublications: DurableLegalSource[] = [
   {
+    number: "114/VBHN-VPQH",
+    title: "Hợp nhất Luật Thuế giá trị gia tăng",
+    type: "Văn bản hợp nhất",
+    issuer: "Văn phòng Quốc hội",
+    issuedDate: "2026-05-20",
+    effectiveDate: null,
+    officialPageUrl: "https://congbao.chinhphu.vn/van-ban/van-ban-hop-nhat-so-114-vbhn-vpqh-469597.htm",
+    sourceUrl: download("tm-8mq6BhNw0NbrKRhTDAaHMpvrqWaeHuYm7lW3HNfzTzww8Myg35dDL_fJB4izwt-Ptuv2GD8FwHBmg_hkJuM2w7qIf3DfWKpfjucv686NF6yEvRUTn9LxarYNx5tIvjA5ONItAMiOxqm90M9sBqw~~", "2026_305_114/VBHN-VPQH.docx"),
+    sourceLabel: "Công báo điện tử Chính phủ",
+  },
+  {
+    number: "111/VBHN-VPQH",
+    title: "Hợp nhất Luật Thuế tiêu thụ đặc biệt",
+    type: "Văn bản hợp nhất",
+    issuer: "Văn phòng Quốc hội",
+    issuedDate: "2026-05-20",
+    effectiveDate: null,
+    officialPageUrl: "https://congbao.chinhphu.vn/van-ban/van-ban-hop-nhat-so-111-vbhn-vpqh-469594.htm",
+    sourceUrl: download("tm-8mq6BhNw0NbrKRhTDAaHMpvrqWaeHuYm7lW3HNfzTzww8Myg35dDL_fJB4izw8J4RMYNYcQr_IYUo4G3Vces7K27tX_f13sjCh9o526FrSUJZSoTJN5FJkkH4OE6I17lvtEvDcNA3QjmB1rm_sw~~", "2026_302_111/VBHN-VPQH.docx"),
+    sourceLabel: "Công báo điện tử Chính phủ",
+  },
+  {
     number: "109/2026/TT-BTC",
     title: "Quy định quản lý hoạt động kinh doanh dịch vụ làm thủ tục về thuế",
     type: "Thông tư",

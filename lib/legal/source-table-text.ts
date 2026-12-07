@@ -9,7 +9,8 @@ export function decodeLegalEntities(value: string) {
 }
 
 export function encodeLegalTableCell(value: string) {
-  return value.replace(/\\/gu, "\\\\").replace(/\|/gu, "\\|").replace(/\s+/gu, " ").trim();
+  return value.trim().replace(/\\/gu, "\\\\").replace(/\|/gu, "\\|")
+    .replace(/[^\S\n]+/gu, " ").replace(/ *\n+ */gu, "\\n");
 }
 
 function plainText(html: string) {
@@ -31,6 +32,7 @@ function serializeTable(table: string) {
   const grids: string[][] = [];
   const headerIndexes: number[] = [];
   const occupiedUntil: number[] = [];
+  const spans: string[] = [];
   for (const match of table.matchAll(/<tr\b[^>]*>([\s\S]*?)<\/tr>/giu)) {
     const cells = [...match[1].matchAll(/<(td|th)\b([^>]*)>([\s\S]*?)<\/\1>/giu)];
     if (!cells.length) continue;
@@ -42,6 +44,7 @@ function serializeTable(table: string) {
       const colSpan = spanOf(cell[2], "colspan");
       const rowSpan = spanOf(cell[2], "rowspan");
       row[column] = plainText(cell[3]);
+      if (colSpan > 1 || rowSpan > 1) spans.push([index, column, rowSpan, colSpan].join(","));
       for (let offset = 0; offset < colSpan; offset += 1) occupiedUntil[column + offset] = index + rowSpan;
       column += colSpan;
     }
@@ -52,7 +55,10 @@ function serializeTable(table: string) {
   const width = grids.reduce((max, row) => Math.max(max, row.length), 0);
   const flattened = grids.flatMap((row) => row.filter(Boolean)).join("\n\n");
   // Word also represents document letterheads and signature/recipient columns as tables.
-  if (width < 2 || !flattened || /CỘNG\s+HÒA\s+XÃ\s+HỘI\s+CHỦ\s+NGHĨA|^Nơi\s+nhận\s*:|^(?:TM|KT|TL|TUQ)\.\s*[\p{Lu}]/imu.test(flattened)) {
+  const formSigning = /\(\s*Ký(?=[\s,])/iu.test(flattened);
+  if ((width < 2 && !(grids.length === 1 && formSigning)) || !flattened
+    || /CỘNG\s+H[ÒO][AÀ]\s+XÃ\s+HỘI\s+CHỦ\s+NGHĨA|^Nơi\s+nhận\s*:/imu.test(flattened)
+    || (!formSigning && /^(?:TM|KT|TL|TUQ)\.\s*[\p{Lu}]/mu.test(flattened))) {
     return flattened || plainText(table);
   }
   const headerCount = headerIndexes.findIndex((value, index) => value !== index);
@@ -60,7 +66,8 @@ function serializeTable(table: string) {
   const lines = grids.map((row) => `| ${Array.from({ length: width }, (_, index) => encodeLegalTableCell(row[index] ?? "")).join(" | ")} |`);
   if (headers) lines.splice(headers, 0, `| ${Array.from({ length: width }, () => "---").join(" | ")} |`);
   const caption = table.match(/<caption\b[^>]*>([\s\S]*?)<\/caption>/iu)?.[1];
-  return [caption ? plainText(caption) : "", `[TABLE]\n${lines.join("\n")}\n[/TABLE]`].filter(Boolean).join("\n\n");
+  const spanLine = spans.length ? `[SPANS ${spans.join(";")}]\n` : "";
+  return [caption ? plainText(caption) : "", `[TABLE]\n${spanLine}${lines.join("\n")}\n[/TABLE]`].filter(Boolean).join("\n\n");
 }
 
 export function legalSourceHtmlToText(html: string) {

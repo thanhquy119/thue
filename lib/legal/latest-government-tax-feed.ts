@@ -48,11 +48,13 @@ function inferFirstDate(value: string) {
   return match ? parseOfficialDate(match[0]) : null;
 }
 
-export function governmentNumberType(number: string) {
-  if (/\/NĐ-CP$/iu.test(number)) return "Nghị định";
-  if (/\/TT-BTC$/iu.test(number)) return "Thông tư";
-  if (/\/NQ-CP$/iu.test(number)) return "Nghị quyết";
-  if (/\/QĐ-/iu.test(number)) return "Quyết định";
+export function governmentNumberType(number: string, fallback?: string) {
+  if (/\/N[ĐD]-CP$/iu.test(number)) return "Nghị định";
+  if (/\/TT-/iu.test(number)) return "Thông tư";
+  if (/\/NQ-/iu.test(number)) return "Nghị quyết";
+  if (/\/Q[ĐD]-/iu.test(number)) return "Quyết định";
+  if (/\/VBHN-/iu.test(number)) return "Văn bản hợp nhất";
+  if (fallback) return fallback;
   if (/\/(?:CV-|CT|TCT)/iu.test(number)) return "Công văn";
   if (/\/(?:QH\d*|UBTVQH\d*)$/iu.test(number)) return "Luật";
   return "Văn bản pháp luật";
@@ -60,9 +62,11 @@ export function governmentNumberType(number: string) {
 
 export function governmentNumberIssuer(number: string) {
   if (/\/(?:TT|QĐ|CV)-BTC$/iu.test(number)) return "Bộ Tài chính";
-  if (/\/(?:NĐ-CP|NQ-CP)$/iu.test(number)) return "Chính phủ";
-  if (/\/QĐ-TTg$/iu.test(number)) return "Thủ tướng Chính phủ";
-  if (/\/(?:QH\d*|UBTVQH\d*)$/iu.test(number)) return "Quốc hội";
+  if (/\/(?:N[ĐD]-CP|NQ-CP)$/iu.test(number)) return "Chính phủ";
+  if (/\/Q[ĐD]-TTg$/iu.test(number)) return "Thủ tướng Chính phủ";
+  if (/\/VBHN-VPQH$/iu.test(number)) return "Văn phòng Quốc hội";
+  if (/\/(?:NQ-)?UBTVQH\d*$/iu.test(number)) return "Ủy ban Thường vụ Quốc hội";
+  if (/\/(?:NQ-)?QH\d*$/iu.test(number)) return "Quốc hội";
   return "";
 }
 

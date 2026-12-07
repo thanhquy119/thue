@@ -6,9 +6,7 @@
   font-size: clamp(30px, 3.65vw, 48px);
   line-height: 1.08;
   letter-spacing: -0.038em;
-  text-align: justify;
-  text-align-last: left;
-  text-justify: inter-word;
+  text-align: left;
   hyphens: none;
   overflow-wrap: break-word;
   text-wrap: pretty;
@@ -23,9 +21,7 @@
   font-size: clamp(21px, 2.15vw, 27px);
   line-height: 1.28;
   letter-spacing: -0.022em;
-  text-align: justify;
-  text-align-last: left;
-  text-justify: inter-word;
+  text-align: left;
   hyphens: none;
   overflow-wrap: break-word;
   text-wrap: pretty;

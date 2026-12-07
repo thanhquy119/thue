@@ -212,7 +212,9 @@ export default function Home() {
         window.speechSynthesis.cancel();
       }
       const session = speechSessionRef.current;
-      const chunks = block.kind === "table" ? splitOcrSpeechChunks(block.text, 230) : [block.text];
+      const chunks = block.kind === "table" || block.kind === "form-signature"
+        ? splitOcrSpeechChunks(block.text, 230)
+        : [block.text];
       const selectedVoice = voices.find((voice) => voice.voiceURI === voiceUri) ?? voices[0];
       const advance = () => {
         const nextBlock = blockIndex + 1;
@@ -296,7 +298,7 @@ export default function Home() {
     setSearchError("");
     setResult(null);
 
-    const cacheKey = `thue-ro-search-v4:${normalizeCacheKey(cleanValue)}`;
+    const cacheKey = `thue-ro-search-v5:${normalizeCacheKey(cleanValue)}`;
     let controller: AbortController | null = null;
     let timeoutId: number | null = null;
     let timedOut = false;
@@ -450,15 +452,14 @@ export default function Home() {
         <section className="resultShell" id="search-result">
           {result.query_kind === "question" ? (
             <article className="answerPanel">
-              <p className="sectionLabel">Trả lời theo văn bản chính thức</p>
+              <p className="sectionLabel">Trả lời</p>
               <div className="directAnswer">{result.direct_answer}</div>
             </article>
           ) : null}
 
           {candidates.length ? (
             <article className="candidatePanel">
-              <p className="sectionLabel">{detail ? "Văn bản liên quan" : "Chọn đúng văn bản"}</p>
-              <h2>{detail ? "Các văn bản khác có liên quan đến câu hỏi" : result.direct_answer}</h2>
+              <h2>{result.query_kind === "question" ? "Văn bản để đối chiếu" : result.direct_answer}</h2>
               <div className="candidateList">
                 {candidates.map((candidate) => (
                   <div className="candidateResult" key={candidate.id}>
@@ -513,13 +514,36 @@ export default function Home() {
                         {item.blocks.map((block, blockIndex) => {
                           const speaking = audioVisible && audioPosition.provisionIndex === provisionIndex && audioPosition.blockIndex === blockIndex;
                           const blockId = `legal-block-${provisionIndex}-${blockIndex}`;
+                          if (block.kind === "form-signature" || block.kind === "form-letterhead") {
+                            return (
+                              <button id={blockId} key={blockId} type="button" onClick={() => speakAt(provisionIndex, blockIndex)}
+                                className={`legalBlock form-columns ${block.kind}${speaking ? " speaking" : ""}`}>
+                                {block.columns.map((column, index) => (
+                                  <span key={index} className={column.aligned ? "form-column aligned" : "form-column"}>
+                                    {column.parts.map((part, partIndex) => (
+                                      <span key={partIndex} className={`form-part ${part.kind}`}>{part.text}</span>
+                                    ))}
+                                  </span>
+                                ))}
+                              </button>
+                            );
+                          }
                           if (block.kind === "table") {
                             const width = block.rows.reduce((max, row) => Math.max(max, row.length), 0);
+                            // A row span must stay within its table section.
+                            const spans = block.spans?.map((span) => ({
+                              ...span, rowSpan: span.row < block.headerRows
+                                ? Math.min(span.rowSpan, block.headerRows - span.row) : span.rowSpan,
+                            })) ?? [];
                             const renderRow = (row: string[], rowIndex: number, isHeader: boolean) => (
-                              <tr key={rowIndex}>
+                              <tr key={rowIndex} className={row.some(Boolean) ? undefined : "blankTableRow"}>
                                 {Array.from({ length: width }, (_, columnIndex) => {
+                                  const span = spans.find((cell) => cell.row <= rowIndex && cell.row + cell.rowSpan > rowIndex
+                                    && cell.column <= columnIndex && cell.column + cell.colSpan > columnIndex);
+                                  if (span && (span.row !== rowIndex || span.column !== columnIndex)) return null;
                                   const Cell = isHeader ? "th" : "td";
-                                  return <Cell key={columnIndex} scope={isHeader ? "col" : undefined}>{row[columnIndex] ?? ""}</Cell>;
+                                  return <Cell key={columnIndex} rowSpan={span?.rowSpan} colSpan={span?.colSpan}
+                                    scope={isHeader && (span?.colSpan ?? 1) === 1 ? "col" : undefined}>{row[columnIndex] ?? ""}</Cell>;
                                 })}
                               </tr>
                             );
@@ -528,7 +552,7 @@ export default function Home() {
                                 <div className="legalReaderTableScroll" tabIndex={0} role="region" aria-label="Bảng trong văn bản">
                                   <table className={block.indexColumn ? "hasRowIndex" : undefined}>
                                     {block.headerRows ? <thead>{block.rows.slice(0, block.headerRows).map((row, index) => renderRow(row, index, true))}</thead> : null}
-                                    <tbody>{block.rows.slice(block.headerRows).map((row, index) => renderRow(row, index, false))}</tbody>
+                                    <tbody>{block.rows.slice(block.headerRows).map((row, index) => renderRow(row, index + block.headerRows, false))}</tbody>
                                   </table>
                                 </div>
                                 <button type="button" className="legalReaderTableAudio" onClick={() => speakAt(provisionIndex, blockIndex)}>Nghe bảng</button>

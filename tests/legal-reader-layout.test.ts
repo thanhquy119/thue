@@ -1,4 +1,4 @@
-import { parseLatestGazetteTaxDocuments } from "../lib/legal/latest-government-tax-feed.ts";
+import { governmentNumberIssuer, governmentNumberType, parseLatestGazetteTaxDocuments } from "../lib/legal/latest-government-tax-feed.ts";
 import assert from "node:assert/strict";
 import test from "node:test";
 import { buildLegalReaderBlocks } from "../lib/legal/reader-layout.ts";
@@ -37,6 +37,51 @@ test("retains duplicate row labels, empty cells, amended values and escaped sepa
   const table = blocks.find((block) => block.kind === "table");
   assert.equal(table?.headerRows, 1);
   assert.deepEqual(table?.rows, [["Nhóm & mức thu", "", "Ghi chú"], ["Hộ", "10", "A | B"], ["", "20", ""], ["Hộ", "30", ""]]);
+  assert.deepEqual(table?.spans, [{ row: 0, column: 0, rowSpan: 1, colSpan: 2 }, { row: 1, column: 0, rowSpan: 2, colSpan: 1 }]);
+});
+
+test("lays out the national header, work-history table and signing blocks in an appendix form", () => {
+  const blocks = buildLegalReaderBlocks(`ĐƠN VỊ CẤP
+CỘNG HÒA XÃ HỘI CHỦ NGHĨA VIỆT NAM Độc lập - Tự do - Hạnh phúc
+GIẤY XÁC NHẬN
+
+THỜI GIAN CÔNG TÁC
+1. Họ và tên: ………….
+□ Pháp luật về thuế
+[TABLE]
+| Thời gian | Bộ phận làm việc | Chức danh, ngạch/bậc, công việc đảm nhận |
+| Từ tháng….năm…. | | |
+| | | |
+[/TABLE]
+[TABLE]
+| Danh sách giấy tờ gửi kèm | | ………, ngày……tháng……năm…… NGƯỜI LÀM ĐƠN (Ký và ghi rõ họ tên) |
+[/TABLE]
+TM. ĐƠN VỊ CẤP GIẤY XÁC NHẬN
+(CHỨC VỤ CỦA NGƯỜI KÝ)
+(Ký, ghi rõ họ tên và đóng dấu)`, "form");
+  assert.deepEqual(blocks.map((block) => block.kind), [
+    "form-letterhead", "form-title", "form-field", "form-choice", "table", "form-signature", "form-signature",
+  ]);
+  const letterhead = blocks.find((block) => block.kind === "form-letterhead");
+  assert.equal(letterhead?.columns[1].parts[1].text, "Độc lập - Tự do - Hạnh phúc");
+  assert.equal(blocks[1].text, "GIẤY XÁC NHẬN THỜI GIAN CÔNG TÁC");
+  const table = blocks.find((block) => block.kind === "table");
+  assert.equal(table?.headerRows, 1);
+  assert.deepEqual(table?.rows[2], ["", "", ""]);
+  const signatures = blocks.filter((block) => block.kind === "form-signature");
+  assert.deepEqual(signatures[0].columns[1].parts.map(({ kind }) => kind), ["date", "role", "instruction"]);
+  assert.equal(signatures[0].columns[0].aligned, false);
+  assert.match(signatures[1].columns[0].parts[0].text, /CHỨC VỤ CỦA NGƯỜI KÝ/u);
+});
+
+test("keeps source line breaks in form cells and prioritizes the number over unrelated title words", () => {
+  const text = legalSourceHtmlToText("<table><tr><td><p>NGƯỜI ĐỀ NGHỊ</p><p>(Ký, ghi rõ họ tên)</p></td></tr></table>");
+  const [signature] = buildLegalReaderBlocks(text, "form");
+  assert.equal(signature.kind, "form-signature");
+  assert.match(signature.text, /ĐỀ NGHỊ\n\(Ký/u);
+  assert.equal(governmentNumberType("88/2020/TT-BTC", "Nghị định"), "Thông tư");
+  assert.equal(governmentNumberIssuer("65/2025/TT-BTC"), "Bộ Tài chính");
+  assert.equal(governmentNumberType("123/2026/QH16", "Nghị quyết"), "Nghị quyết");
 });
 
 test("parses embedded signature credit separately from the distribution list", () => {

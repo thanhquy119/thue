@@ -143,7 +143,7 @@ const TYPE_PATTERNS: Array<[RegExp, string]> = [
 
 const TYPE_TEXT_PATTERN = /\b(?:nghi dinh|thong tu|nghi quyet|quyet dinh|luat|nd-cp|tt-btc|nd|tt|nq|qd)\b/g;
 const QUESTION_PATTERNS =
-  /\?|\b(?:bao nhieu|muc thue|thue suat|dong thue|nop thue|khai thue|khai ky nao|dung mau|the nao|duoc khong|co phai|phai khong|tai sao|can lam gi|van ban nao|bao gio|han nop|thoi han|doi tuong nao|thuoc dien|cach tinh|tinh nhu the nao|mien thue|giam thue|hoan thue|khau tru|quyet toan|hoa don|ho kinh doanh|doanh thu|chi phi duoc tru|thu nhap chiu thue)\b/;
+  /\?|\b(?:la gi|bao nhieu|muc thue|thue suat|dong thue|nop thue|khai thue|khai ky nao|dung mau|the nao|duoc khong|co phai|phai khong|tai sao|can lam gi|van ban nao|bao gio|han nop|thoi han|doi tuong nao|thuoc dien|cach tinh|tinh nhu the nao|mien thue|giam thue|hoan thue|khau tru|quyet toan|hoa don|ho kinh doanh|doanh thu|chi phi duoc tru|thu nhap chiu thue)\b/;
 
 function plausibleDocumentNumber(value: string | undefined) {
   if (!value) return null;
@@ -181,7 +181,7 @@ export function extractSearchHint(query: string): SearchHint {
   const match = fullIdentifier ?? compactIdentifier ?? slashIdentifier ?? directIdentifier;
   const number = numberParts[0] ?? plausibleDocumentNumber(match?.[1]) ?? trailingIdentifier?.number ?? null;
   const year = (numberParts.length === 3 ? numberParts[1] : null) ?? match?.[2] ?? trailingIdentifier?.year ?? (number ? namedYear : null);
-  const hasQuestionLanguage = QUESTION_PATTERNS.test(normalized);
+  const hasQuestionLanguage = QUESTION_PATTERNS.test(normalized) || normalized === "thue gian thu";
   const wordCount = normalized.split(" ").filter(Boolean).length;
   const looksLikeDocumentLookup = Boolean(type && (number || (!hasQuestionLanguage && wordCount <= 18)));
   const lookupVerb = /^(?:tim(?: kiem)?|tra cuu|xem|mo)(?:\s|$)/u.test(normalized);
