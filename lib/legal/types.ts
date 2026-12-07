@@ -37,6 +37,7 @@ export type ProvisionDetail = {
   id: string;
   type: "preamble" | "chapter" | "section" | "article" | "other";
   identifier: string | null;
+  presentation_kind?: "signature" | "appendix";
   article: string | null;
   heading: string | null;
   official_text: string;
@@ -79,6 +80,7 @@ export type SearchCandidate = {
 };
 
 export type TaxSearchResponse = {
+  official_lookup_url?: string;
   ingestion?: {
     number: string;
     status: "processing" | "needs_review" | "failed";

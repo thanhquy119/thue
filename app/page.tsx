@@ -6,7 +6,8 @@ import DocumentVideoPanel from "./document-video-panel";
 import IngestionLoadingPanel from "./ingestion-loading-panel";
 import type { EffectiveStatus, TaxSearchResponse } from "@/lib/legal/types";
 import { canCacheSearchResult } from "@/lib/legal/search-result-cache";
-import { splitLegalBlocks, type LegalBlock } from "@/lib/legal/format";
+import { buildLegalReaderBlocks, type ReaderBlock, type ReaderSection } from "@/lib/legal/reader-layout";
+import { splitOcrSpeechChunks } from "@/lib/legal/ocr-speech";
 
 type InstallPrompt = Event & {
   prompt: () => Promise<void>;
@@ -16,7 +17,8 @@ type InstallPrompt = Event & {
 type ReaderItem = {
   id: string;
   title: string;
-  blocks: LegalBlock[];
+  blocks: ReaderBlock[];
+  section: ReaderSection;
 };
 
 function formatDate(value: string | null) {
@@ -149,18 +151,19 @@ export default function Home() {
     if (!detail) return [];
     const items = detail.provisions
       .map((provision) => {
-        const blocks = splitLegalBlocks(provision.official_text);
+        const section = provision.presentation_kind ?? "body";
+        const blocks = buildLegalReaderBlocks(provision.official_text, section);
         if (!blocks.length) return null;
         const title =
           [provision.identifier, provision.heading].filter(Boolean).join(" — ") ||
           (provision.type === "preamble" ? "Phần mở đầu" : "Nội dung văn bản");
-        return { id: provision.id, title, blocks };
+        return { id: provision.id, title, blocks, section };
       })
       .filter((item): item is ReaderItem => Boolean(item));
 
     if (items.length) return items;
-    const blocks = splitLegalBlocks(detail.official_text);
-    return blocks.length ? [{ id: `${detail.id}-full`, title: "Nội dung văn bản", blocks }] : [];
+    const blocks = buildLegalReaderBlocks(detail.official_text);
+    return blocks.length ? [{ id: `${detail.id}-full`, title: "Nội dung văn bản", blocks, section: "body" as const }] : [];
   }, [detail]);
 
   useEffect(() => {
@@ -209,37 +212,40 @@ export default function Home() {
         window.speechSynthesis.cancel();
       }
       const session = speechSessionRef.current;
-      const utterance = new SpeechSynthesisUtterance(block.text);
-      utterance.lang = "vi-VN";
-      utterance.rate = speed;
+      const chunks = block.kind === "table" ? splitOcrSpeechChunks(block.text, 230) : [block.text];
       const selectedVoice = voices.find((voice) => voice.voiceURI === voiceUri) ?? voices[0];
-      if (selectedVoice) utterance.voice = selectedVoice;
-      utterance.onstart = () => {
-        if (session !== speechSessionRef.current) return;
-        setAudioVisible(true);
-        setIsSpeaking(true);
-        setAudioPosition({ provisionIndex, blockIndex });
-        persistProgress(provisionIndex, blockIndex);
-        document.getElementById(`legal-block-${provisionIndex}-${blockIndex}`)?.scrollIntoView({
-          behavior: "smooth",
-          block: "center",
-        });
-      };
-      utterance.onend = () => {
-        if (session !== speechSessionRef.current) return;
+      const advance = () => {
         const nextBlock = blockIndex + 1;
-        if (nextBlock < item.blocks.length) {
-          speakAtRef.current(provisionIndex, nextBlock, false);
-        } else if (provisionIndex + 1 < items.length) {
-          speakAtRef.current(provisionIndex + 1, 0, false);
-        } else {
-          setIsSpeaking(false);
-        }
+        if (nextBlock < item.blocks.length) speakAtRef.current(provisionIndex, nextBlock, false);
+        else if (provisionIndex + 1 < items.length) speakAtRef.current(provisionIndex + 1, 0, false);
+        else setIsSpeaking(false);
       };
-      utterance.onerror = () => {
-        if (session === speechSessionRef.current) setIsSpeaking(false);
+      const play = (chunkIndex: number) => {
+        if (session !== speechSessionRef.current) return;
+        const text = chunks[chunkIndex];
+        if (!text) { advance(); return; }
+        const utterance = new SpeechSynthesisUtterance(text);
+        utterance.lang = "vi-VN";
+        utterance.rate = speed;
+        if (selectedVoice) utterance.voice = selectedVoice;
+        if (chunkIndex === 0) utterance.onstart = () => {
+          if (session !== speechSessionRef.current) return;
+          setAudioVisible(true);
+          setIsSpeaking(true);
+          setAudioPosition({ provisionIndex, blockIndex });
+          persistProgress(provisionIndex, blockIndex);
+          document.getElementById(`legal-block-${provisionIndex}-${blockIndex}`)?.scrollIntoView({
+            behavior: "smooth",
+            block: "center",
+          });
+        };
+        utterance.onend = () => play(chunkIndex + 1);
+        utterance.onerror = () => {
+          if (session === speechSessionRef.current) setIsSpeaking(false);
+        };
+        window.speechSynthesis.speak(utterance);
       };
-      window.speechSynthesis.speak(utterance);
+      play(0);
     },
     [persistProgress, speed, voiceUri, voices],
   );
@@ -290,7 +296,7 @@ export default function Home() {
     setSearchError("");
     setResult(null);
 
-    const cacheKey = `thue-ro-search-v3:${normalizeCacheKey(cleanValue)}`;
+    const cacheKey = `thue-ro-search-v4:${normalizeCacheKey(cleanValue)}`;
     let controller: AbortController | null = null;
     let timeoutId: number | null = null;
     let timedOut = false;
@@ -497,15 +503,44 @@ export default function Home() {
                   <div><p className="sectionLabel">Nguyên văn chính thức</p><h3>Toàn bộ nội dung văn bản</h3></div>
                 </div>
                 <div className="readerText">
-                  {readerItems.map((item, provisionIndex) => (
-                    <section className="legalProvision" key={item.id} id={`provision-${item.id}`}>
-                      <h4><span>{String(provisionIndex + 1).padStart(2, "0")}.</span>{item.title}</h4>
+                  {readerItems.map((item, provisionIndex) => {
+                    let recipientRow = 0;
+                    let signerRow = 0;
+                    return (
+                    <section className={`legalProvision reader-${item.section}`} key={item.id} id={`provision-${item.id}`}>
+                      <h4>{item.section === "body" ? <span>{String(provisionIndex + 1).padStart(2, "0")}.</span> : null}{item.title}</h4>
                       <div className="legalBlocks">
                         {item.blocks.map((block, blockIndex) => {
                           const speaking = audioVisible && audioPosition.provisionIndex === provisionIndex && audioPosition.blockIndex === blockIndex;
+                          const blockId = `legal-block-${provisionIndex}-${blockIndex}`;
+                          if (block.kind === "table") {
+                            const width = block.rows.reduce((max, row) => Math.max(max, row.length), 0);
+                            const renderRow = (row: string[], rowIndex: number, isHeader: boolean) => (
+                              <tr key={rowIndex}>
+                                {Array.from({ length: width }, (_, columnIndex) => {
+                                  const Cell = isHeader ? "th" : "td";
+                                  return <Cell key={columnIndex} scope={isHeader ? "col" : undefined}>{row[columnIndex] ?? ""}</Cell>;
+                                })}
+                              </tr>
+                            );
+                            return (
+                              <div id={blockId} className={`legalReaderTable legalBlock${speaking ? " speaking" : ""}`} key={blockId}>
+                                <div className="legalReaderTableScroll" tabIndex={0} role="region" aria-label="Bảng trong văn bản">
+                                  <table className={block.indexColumn ? "hasRowIndex" : undefined}>
+                                    {block.headerRows ? <thead>{block.rows.slice(0, block.headerRows).map((row, index) => renderRow(row, index, true))}</thead> : null}
+                                    <tbody>{block.rows.slice(block.headerRows).map((row, index) => renderRow(row, index, false))}</tbody>
+                                  </table>
+                                </div>
+                                <button type="button" className="legalReaderTableAudio" onClick={() => speakAt(provisionIndex, blockIndex)}>Nghe bảng</button>
+                              </div>
+                            );
+                          }
                           return (
                             <button
-                              id={`legal-block-${provisionIndex}-${blockIndex}`}
+                              id={blockId}
+                              style={item.section === "signature"
+                                ? { gridRow: block.kind === "recipients" ? ++recipientRow : ++signerRow }
+                                : undefined}
                               className={`legalBlock ${block.kind} ${speaking ? "speaking" : ""}`}
                               type="button"
                               key={`${item.id}-${blockIndex}`}
@@ -517,7 +552,8 @@ export default function Home() {
                         })}
                       </div>
                     </section>
-                  ))}
+                    );
+                  })}
                 </div>
                 {result.document.verification_notes ? <p className="verificationNote">{result.document.verification_notes}</p> : null}
               </section>
@@ -526,6 +562,9 @@ export default function Home() {
             <article className="emptyResult">
               <h2>Chưa thể hiển thị toàn văn</h2>
               <p>{result.direct_answer}</p>
+              {result.official_lookup_url ? (
+                <a className="sourceLink" href={result.official_lookup_url} target="_blank" rel="noreferrer">Tra số hiệu ở nguồn chính thức ↗</a>
+              ) : null}
               {result.query_normalized === "van ban thue moi nhat" ? (
                 <a className="sourceLink" href="https://congbao.chinhphu.vn/van-ban-dang-cong-bao/bo-tai-chinh-c10.htm" target="_blank" rel="noreferrer">Xem văn bản Bộ Tài chính trên Công báo ↗</a>
               ) : null}

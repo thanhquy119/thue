@@ -1,3 +1,4 @@
+import { extractLegalDocxText } from "@/lib/legal/source-docx";
 import { isLatestTaxSearch, latestTaxSearchResponse } from "@/lib/legal/latest-tax-search";
 import { extractExactLegalNumber } from "@/lib/legal/durable-document-lookup-core";
 import { inactiveLegalStatus, knownInactiveLegalNumber, legalStatusOnDate } from "@/lib/legal/legal-effectivity";
@@ -48,15 +49,6 @@ function normalizeIdentifier(value: string) {
     .replace(/đ/gi, "d")
     .replace(/\s+/g, "")
     .toLocaleLowerCase("vi");
-}
-
-function normalizeDocumentText(value: string) {
-  return value
-    .replace(/\r\n?/g, "\n")
-    .replace(/[\t\u00a0]+/g, " ")
-    .replace(/[ ]{2,}/g, " ")
-    .replace(/\n{3,}/g, "\n\n")
-    .trim();
 }
 
 function isFinanceIssuer(candidate: SearchCandidate) {
@@ -165,9 +157,7 @@ const loadCircular892026 = unstable_cache(
         throw new Error("Tệp toàn văn không hợp lệ hoặc vượt giới hạn xử lý.");
       }
 
-      const mammoth = await import("mammoth");
-      const extracted = await mammoth.extractRawText({ buffer });
-      const officialText = normalizeDocumentText(extracted.value);
+      const { text: officialText } = await extractLegalDocxText(buffer);
       if (officialText.length < 5_000) throw new Error("Tệp nguồn chưa chứa đủ nội dung chữ.");
 
       const provisions = parseLegalHierarchy(officialText).map((provision, index) => ({
@@ -204,7 +194,7 @@ const loadCircular892026 = unstable_cache(
       clearTimeout(timer);
     }
   },
-  ["thue-ro-circular-89-2026-v1"],
+  ["thue-ro-circular-89-2026-v2"],
   { revalidate: 24 * 60 * 60 },
 );
 

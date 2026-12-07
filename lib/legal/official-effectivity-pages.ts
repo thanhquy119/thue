@@ -1,3 +1,4 @@
+import { extractOfficialMetadataFromText } from "./official-document-metadata.ts";
 import { legalIdentifier, officialEffectivityFromFields } from "./legal-effectivity.ts";
 
 export const REGISTRY_ORIGINS = ["https://vbpl.moj.gov.vn", "https://vbpl.vn"];
@@ -41,6 +42,19 @@ function hasDocumentIdentity(text: string, number: string) {
   if (field) return legalIdentifier(field[1]) === legalIdentifier(number);
   const summaryNumber = text.match(/(?:^|\|)\s*(?:Luật|Thông tư|Nghị định|Nghị quyết|Quyết định|Chỉ thị|Pháp lệnh)\s+(?:số\s+)?(\d[^|]{2,60})\s*\|\s*Hiệu lực\s*:/iu)?.[1];
   return legalIdentifier(summaryNumber ?? "") === legalIdentifier(number);
+}
+
+export function parseRegistryExactRecord(html: string, number: string, url: string) {
+  const detail = registryDetailUrl(url);
+  const text = legalMetadataHtmlText(html);
+  if (!detail || !hasDocumentIdentity(text, number)) return null;
+  const metadata = extractOfficialMetadataFromText(text.replace(/\s*\|\s*/gu, " "), number);
+  return {
+    ...metadata,
+    recordUrl: detail,
+    textUrl: detail.replace("vbpq-thuoctinh.aspx", "vbpq-toanvan.aspx"),
+    effectivity: officialEffectivityFromFields(text, detail),
+  };
 }
 
 export function parseOfficialEffectivityPage(html: string, number: string, url: string) {

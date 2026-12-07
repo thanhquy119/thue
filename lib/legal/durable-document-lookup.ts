@@ -1,3 +1,4 @@
+import { isAllowedLegalSource } from "./ingestion.ts";
 import { prepareDocumentForPresentation } from "./document-presentation.ts";
 import {
   durableStoreConfigured,
@@ -33,5 +34,14 @@ export async function durableDocumentResponse(query: string) {
   // Let exact-source discovery and its queue retry terminal records after the
   // existing cooldown. A stored needs_review result must not block them forever.
   if (state && shouldQueueExactIngestion(state)) return null;
-  return prepareDurableResponse(responseFromDurableRecord(query, number, state, revision));
+  const response = responseFromDurableRecord(query, number, state, revision);
+  if (!response || !state?.sourceUrl || !isAllowedLegalSource(state.sourceUrl)) return response;
+  return {
+    ...response,
+    candidates: [{
+      id: number, number, title: `Tệp công bố của ${number}`, type: "Văn bản", issuer: "",
+      issued_date: null, source_url: state.sourceUrl, source_label: "Nguồn chính thức",
+      action_url: state.sourceUrl,
+    }],
+  };
 }

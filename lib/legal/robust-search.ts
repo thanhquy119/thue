@@ -91,11 +91,14 @@ function exactCandidates(result: TaxSearchResponse | null, hint: SearchHint) {
 
 function noExactMatchResponse(query: string, hint: SearchHint, result: TaxSearchResponse | null): TaxSearchResponse {
   const candidates = exactCandidates(result, hint);
-  const expected = [hint.type, hint.number, hint.year].filter(Boolean).join(" ");
+  const exactNumber = extractExactLegalNumber(query);
+  const expected = exactNumber ?? [hint.type, hint.number, hint.year].filter(Boolean).join(" ");
+  const lookup = new URLSearchParams({ type: "0", s: "0", SearchIn: "Title,Title1", Keyword: exactNumber ?? expected });
   return {
     query_normalized: hint.normalized,
     query_kind: "document",
-    direct_answer: `Chưa tìm thấy văn bản ${expected || query} khớp chính xác về loại, số và năm trên các nguồn đang truy cập. Hệ thống không mở một văn bản gần giống để tránh nhầm căn cứ pháp lý.`,
+    direct_answer: `Chưa xác minh được ${expected || query} từ các nguồn đang truy cập. Em có thể tra cứu trực tiếp theo số hiệu trên Cơ sở dữ liệu quốc gia về văn bản pháp luật.`,
+    official_lookup_url: `https://vbpl.moj.gov.vn/pages/vbpq-timkiem.aspx?${lookup}`,
     document: null,
     candidates,
     warnings: result?.warnings ?? [],

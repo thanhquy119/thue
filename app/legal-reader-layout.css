@@ -1,0 +1,107 @@
+.readerText .reader-signature h4,
+.readerText .reader-appendix h4 {
+  display: block;
+  text-align: center;
+}
+
+.readerText .reader-signature .legalBlocks {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+  gap: 0 2rem;
+  align-items: start;
+  padding-left: 0;
+}
+
+.reader-signature .legalBlock {
+  text-align: center;
+}
+
+.reader-signature .signature-role,
+.reader-signature .signer {
+  grid-column: 2;
+  padding-block: 4px;
+}
+
+.reader-signature .signature-role {
+  font-weight: 700;
+}
+
+.reader-signature .signer {
+  font-weight: 650;
+  padding-top: 12px;
+}
+
+.reader-signature .recipients {
+  grid-column: 1;
+  text-align: left;
+  padding-block: 3px;
+}
+
+.reader-signature .legalBlocks:not(:has(.recipients)) {
+  grid-template-columns: 1fr;
+}
+
+.reader-signature .legalBlocks:not(:has(.recipients)) > .legalBlock {
+  grid-column: 1;
+  justify-self: end;
+  width: min(100%, 24rem);
+}
+
+.readerText .reader-appendix .legalBlocks { padding-left: 0; }
+.reader-appendix .appendix-title,
+.reader-appendix .appendix-note,
+.reader-appendix .form-title { text-align: center; }
+.reader-appendix .appendix-title { font-weight: 750; text-wrap: balance; }
+.reader-appendix .appendix-note { color: #52524e; font-style: italic; }
+.reader-appendix .form-title { font-weight: 700; margin-top: 1.5rem; }
+
+.readerText .legalReaderTable {
+  max-width: 100%;
+  padding: 0;
+  margin: 1rem 0;
+  background: transparent;
+  cursor: default;
+}
+
+.legalReaderTableScroll { overflow-x: auto; max-width: 100%; }
+.legalReaderTable table {
+  border-collapse: collapse;
+  font: inherit;
+  text-align: left;
+  width: 100%;
+  min-width: 20rem;
+}
+
+.legalReaderTable th,
+.legalReaderTable td {
+  border: 1px solid var(--line);
+  padding: .65rem .8rem;
+  vertical-align: top;
+  white-space: normal;
+}
+
+.legalReaderTable th { background: var(--soft); font-weight: 700; }
+.legalReaderTable .hasRowIndex :is(th, td):first-child {
+  width: 1%;
+  text-align: center;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.legalReaderTableAudio {
+  color: var(--ink);
+  background: transparent;
+  border: 0;
+  padding: .4rem 0;
+  font: inherit;
+  font-size: .85em;
+  text-decoration: underline;
+  cursor: pointer;
+}
+
+@media (max-width: 600px) {
+  .readerText .reader-signature .legalBlocks:has(.recipients) {
+    display: block;
+  }
+  .legalReaderTable th, .legalReaderTable td { padding: .5rem; }
+}

@@ -6,6 +6,7 @@ import "./question-results.css";
 import "./document-tools.css";
 import "./preamble.css";
 import "./document-typography.css";
+import "./legal-reader-layout.css";
 import "./notifications.css";
 import "./transfer.css";
 import "./copy-cleanup.css";

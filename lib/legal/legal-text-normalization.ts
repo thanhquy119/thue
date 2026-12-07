@@ -18,7 +18,7 @@ function cleanLine(value: string) {
 export function normalizeLegalDocumentText(value: string) {
   let text = value
     .replace(/\r\n?/gu, "\n")
-    .replace(/[\t\u00a0\u2007\u202f]+/gu, " ");
+    .replace(/[\u00a0\u2007\u202f]+/gu, " ");
 
   // OCR/LLM đôi khi trả Markdown: **Điều 3. Giải thích từ ngữ** Trong...
   // Chuyển dấu đóng đậm thành ranh giới dòng để phần sau không bị nhận nhầm là tiêu đề Điều.

@@ -5,7 +5,7 @@ import {
   legalStatusOnDate,
   type OfficialEffectivity,
 } from "./legal-effectivity.ts";
-import { parseOfficialEffectivityPage, registryDetailUrl, registryResultUrls, REGISTRY_ORIGINS } from "./official-effectivity-pages.ts";
+import { parseOfficialEffectivityPage, parseRegistryExactRecord, registryDetailUrl, registryResultUrls, REGISTRY_ORIGINS } from "./official-effectivity-pages.ts";
 import type { DocumentDetail, SearchCandidate } from "./types.ts";
 
 const TIMEOUT_MS = 3_000;
@@ -34,17 +34,16 @@ async function fetchMetadataPage(url: string, signal: AbortSignal) {
   return html.length <= 2_500_000 ? html : "";
 }
 
-async function readRegistry(number: string): Promise<OfficialEffectivity | null> {
+async function readRegistryRecords(number: string) {
   const signal = AbortSignal.timeout(TIMEOUT_MS);
   const query = new URLSearchParams({ type: "0", s: "0", SearchIn: "Title,Title1", Keyword: number });
   const matches = (await Promise.all(REGISTRY_ORIGINS.map(async (origin) => {
     const html = await fetchMetadataPage(`${origin}/pages/vbpq-timkiem.aspx?${query}`, signal).catch(() => "");
     const urls = registryResultUrls(html, number, origin);
     return Promise.all(urls.map((url) => fetchMetadataPage(url, signal)
-      .then((page) => parseOfficialEffectivityPage(page, number, url)).catch(() => null)));
+      .then((page) => parseRegistryExactRecord(page, number, url)).catch(() => null)));
   }))).flat();
-  return matches.find((entry) => entry && inactiveLegalStatus(legalStatusOnDate(entry))) ??
-    matches.find((entry) => entry?.status === "partially_effective") ?? matches.find(Boolean) ?? null;
+  return matches.filter((record) => record != null);
 }
 
 async function readOfficialPage(number: string, url: string) {
@@ -54,7 +53,13 @@ async function readOfficialPage(number: string, url: string) {
 }
 
 const CACHE_OPTIONS = { revalidate: 300, tags: ["official-legal-effectivity"] };
-const cachedRegistry = unstable_cache(readRegistry, ["tax-registry-effectivity-v1"], CACHE_OPTIONS);
+const cachedRegistry = unstable_cache(readRegistryRecords, ["tax-registry-record-v2"], CACHE_OPTIONS);
+
+export async function findOfficialRegistryRecords(number: string) {
+  if (!/^\d{1,7}(?:\.\d+)?\/(?:\d{4}\/)?[A-ZĐ][A-ZĐ0-9-]{1,50}$/iu.test(number.replace(/\s+/g, ""))) return [];
+  return cachedRegistry(number).catch((error: unknown) =>
+    missingCache(error) ? readRegistryRecords(number).catch(() => []) : []);
+}
 const cachedPage = unstable_cache(readOfficialPage, ["tax-page-effectivity-v1"], CACHE_OPTIONS);
 
 export async function readEffectivity(number: string, url = "") {
@@ -66,11 +71,11 @@ export async function readEffectivity(number: string, url = "") {
     ? cachedPage(lookupNumber, pageUrl).catch((error: unknown) =>
       missingCache(error) ? readOfficialPage(lookupNumber, pageUrl).catch(() => null) : null)
     : null;
-  const registry = cachedRegistry(lookupNumber).catch((error: unknown) =>
-    missingCache(error) ? readRegistry(lookupNumber).catch(() => null) : null);
-  const reads = await Promise.all([page, registry]);
+  const registry = findOfficialRegistryRecords(lookupNumber).then((records) => records.map((record) => record.effectivity));
+  const [pageStatus, registryStatuses] = await Promise.all([page, registry]);
+  const reads = [pageStatus, ...registryStatuses].filter((status) => status && (status.status !== "unknown" || status.endDate));
   return reads.find((entry) => entry && inactiveLegalStatus(legalStatusOnDate(entry))) ??
-    reads.find((entry) => entry?.status === "partially_effective") ?? reads[1] ?? reads[0];
+    reads.find((entry) => entry?.status === "partially_effective") ?? reads[1] ?? reads[0] ?? null;
 }
 
 function missingCache(error: unknown) {

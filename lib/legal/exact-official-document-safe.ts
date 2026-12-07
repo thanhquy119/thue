@@ -324,9 +324,15 @@ async function loadSafeUncached(number: string) {
   return enrichDocumentWithOfficialMetadata(merged);
 }
 
+class ExactDocumentUnavailable extends Error {}
+
 const loadSafeCached = unstable_cache(
-  loadSafeUncached,
-  ["thue-ro-exact-official-document-safe-v13"],
+  async (number: string) => {
+    const document = await loadSafeUncached(number);
+    if (!document) throw new ExactDocumentUnavailable();
+    return document;
+  },
+  ["thue-ro-exact-official-document-safe-v14"],
   { revalidate: CACHE_SECONDS, tags: ["official-legal-documents"] },
 );
 
@@ -339,6 +345,7 @@ export async function loadExactOfficialDocumentSafe(number: string) {
   try {
     return await loadSafeCached(normalized);
   } catch (error) {
+    if (error instanceof ExactDocumentUnavailable) return null;
     if (!incrementalCacheUnavailable(error)) throw error;
     return loadSafeUncached(normalized);
   }

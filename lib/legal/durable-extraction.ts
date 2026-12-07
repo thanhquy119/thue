@@ -1,5 +1,6 @@
 import { createHash } from "node:crypto";
-import JSZip from "jszip";
+import { extractLegalDocxText } from "./source-docx.ts";
+import { legalSourceHtmlToText } from "./source-table-text.ts";
 import WordExtractor from "word-extractor";
 import { fetchDurableLegalBuffer } from "./durable-fetch.ts";
 import { isAllowedLegalSource } from "./ingestion.ts";
@@ -41,18 +42,6 @@ function decodeHtml(value: string) {
     if (entity.startsWith("#")) return String.fromCodePoint(Number.parseInt(entity.slice(1), 10));
     return named[entity.toLocaleLowerCase("en")] ?? `&${entity};`;
   });
-}
-
-function htmlToText(html: string) {
-  return normalizeText(
-    decodeHtml(
-      html
-        .replace(/<script\b[^>]*>[\s\S]*?<\/script>/gi, " ")
-        .replace(/<style\b[^>]*>[\s\S]*?<\/style>/gi, " ")
-        .replace(/<(?:br|\/p|\/div|\/li|\/h[1-6]|\/tr)>/gi, "\n")
-        .replace(/<[^>]+>/g, " "),
-    ),
-  );
 }
 
 function scoreText(text: string, method: DurableExtractedSource["extractionMethod"]) {
@@ -116,37 +105,6 @@ function attachmentCandidates(html: string, pageUrl: string) {
   return Array.from(new Set(candidates)).sort((left, right) => priority(left) - priority(right));
 }
 
-function docxXmlToText(xml: string) {
-  const tokens: string[] = [];
-  const pattern = /<w:t\b[^>]*>([\s\S]*?)<\/w:t>|<w:tab\b[^>]*\/?\s*>|<w:(?:br|cr)\b[^>]*\/?\s*>|<\/w:(?:p|tr)>|<\/w:tc>/giu;
-  for (const match of xml.matchAll(pattern)) {
-    const token = match[0];
-    if (/^<w:t\b/iu.test(token)) tokens.push(decodeHtml(match[1] ?? ""));
-    else if (/^<w:tab\b/iu.test(token) || /^<\/w:tc>/iu.test(token)) tokens.push("\t");
-    else tokens.push("\n");
-  }
-  return normalizeText(tokens.join(""));
-}
-
-async function extractDocx(buffer: Buffer) {
-  const mammoth = await import("mammoth");
-  try {
-    const extracted = await mammoth.extractRawText({ buffer });
-    const text = normalizeText(extracted.value);
-    if (text.length >= 200) return { text, repairedPath: false };
-  } catch {
-    // Một số DOCX ký số dùng dấu gạch ngược trong đường dẫn ZIP.
-  }
-  const zip = await JSZip.loadAsync(buffer, { checkCRC32: false, createFolders: true });
-  const entry = Object.values(zip.files).find(
-    (item) => item.name.replace(/\\/g, "/").replace(/^\/+/, "") === "word/document.xml",
-  );
-  if (!entry || entry.dir) throw new Error("Không tìm thấy nội dung chính trong DOCX.");
-  const text = docxXmlToText(await entry.async("string"));
-  if (text.length < 200) throw new Error("DOCX không chứa đủ nội dung chữ.");
-  return { text, repairedPath: true };
-}
-
 async function extractDownloadedSource(
   sourceUrl: string,
   response: Response,
@@ -162,7 +120,7 @@ async function extractDownloadedSource(
   const metadata: Record<string, unknown> = { bytes: buffer.byteLength };
 
   if (mimeType.includes("wordprocessingml") || lowerName.endsWith(".docx") || extensionFrom(sourceUrl) === "docx") {
-    const result = await extractDocx(buffer);
+    const result = await extractLegalDocxText(buffer);
     officialText = result.text;
     extractionMethod = "docx";
     metadata.repairedDocxPath = result.repairedPath;
@@ -190,7 +148,7 @@ async function extractDownloadedSource(
       const info = await parser.getInfo();
       totalPages = info.total;
       const result = await parser.getText();
-      officialText = normalizeText(result.text.replace(/-- \d+ of \d+ --/g, " "));
+      officialText = result.text.replace(/-- \d+ of \d+ --/g, " ").replace(/\r\n?/gu, "\n").trim();
     } finally {
       await parser.destroy().catch(() => undefined);
     }
@@ -200,7 +158,7 @@ async function extractDownloadedSource(
       requiresOcr = true;
     }
   } else if (mimeType.includes("html") || lowerName.endsWith(".html") || lowerName.endsWith(".htm")) {
-    officialText = htmlToText(buffer.toString("utf8"));
+    officialText = legalSourceHtmlToText(buffer.toString("utf8"));
     extractionMethod = "html";
   } else {
     officialText = normalizeText(buffer.toString("utf8"));
@@ -242,7 +200,7 @@ export async function extractDurableLegalSource(sourceUrl: string, signal?: Abor
         lastError = error instanceof Error ? error : new Error("Không tải được tệp đính kèm.");
       }
     }
-    if (lastError && !htmlToText(html)) throw lastError;
+    if (lastError && !legalSourceHtmlToText(html)) throw lastError;
   }
   return extractDownloadedSource(source.url, source.response, source.buffer);
 }

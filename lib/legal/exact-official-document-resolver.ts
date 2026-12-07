@@ -1,3 +1,6 @@
+import { findOfficialRegistryRecords } from "./official-effectivity-fetch.ts";
+import { reviewedPublicationSources } from "./reviewed-publications.ts";
+import { readFastTaxDiscoveryIndex } from "./fast-tax-discovery-store.ts";
 import { randomUUID } from "node:crypto";
 import { unstable_cache } from "next/cache";
 import { discoverOfficialSources } from "./discovery.ts";
@@ -294,12 +297,28 @@ function exactLegacySources(number: string, sources: Awaited<ReturnType<typeof d
 }
 
 export async function discoverExactOfficialSources(number: string) {
-  const [gazette, discovery] = await Promise.all([
+  const reviewed = reviewedPublicationSources(number);
+  if (reviewed.length) return reviewed;
+  const [gazette, discovery, registry] = await Promise.all([
     discoverExactGazetteSources(number).catch(() => []),
     discoverOfficialSources(number).then((result) => exactLegacySources(number, result.sources)).catch(() => []),
+    findOfficialRegistryRecords(number).then((entries) => entries.map((entry): DurableLegalSource => ({
+      number,
+      title: entry.title ?? `Văn bản số ${number}`,
+      type: typeValue({}, number),
+      issuer: issuerValue({}, number),
+      issuedDate: entry.issuedDate,
+      effectiveDate: entry.effectiveDate ?? entry.effectivity.effectiveDate,
+      officialPageUrl: entry.recordUrl,
+      sourceUrl: entry.textUrl,
+      sourceLabel: "Cơ sở dữ liệu quốc gia về văn bản pháp luật",
+    }))),
   ]);
+  const indexed = gazette.length || discovery.length || registry.length ? null :
+    (await readFastTaxDiscoveryIndex().catch(() => null))?.candidates[normalizeDocumentNumber(number)];
+
   const seen = new Set<string>();
-  return [...gazette, ...discovery]
+  return [...gazette, ...discovery, ...registry, ...(indexed && isAllowedLegalSource(indexed.sourceUrl) ? [indexed] : [])]
     .filter((source) => {
       if (!source.sourceUrl || seen.has(source.sourceUrl)) return false;
       seen.add(source.sourceUrl);
@@ -388,6 +407,14 @@ function buildDocument(source: DurableLegalSource, extracted: DurableExtractedSo
 async function resolveExactOfficialDocumentUncached(number: string): Promise<ExactResolution> {
   const warnings: string[] = [];
   const initial = await discoverExactOfficialSources(number);
+  const stateUrl = !initial.length && durableStoreConfigured()
+    ? (await readDurableIngestionState(number).catch(() => null))?.sourceUrl
+    : null;
+  if (stateUrl && isAllowedLegalSource(stateUrl)) initial.push({
+    number, title: `Văn bản số ${number}`, type: typeValue({}, number), issuer: issuerValue({}, number),
+    issuedDate: null, effectiveDate: null, officialPageUrl: stateUrl, sourceUrl: stateUrl,
+    sourceLabel: "Tệp chính thức đã ghi nhận trong kho",
+  });
   const sources = await expandPageSources(initial, AbortSignal.timeout(4_000));
   const extractionBudget = AbortSignal.timeout(11_000);
   let queueSource: DurableLegalSource | null = sources[0] ?? null;
@@ -425,9 +452,19 @@ async function resolveExactOfficialDocumentUncached(number: string): Promise<Exa
   return { document: null, source: queueSource, warnings: Array.from(new Set(warnings)) };
 }
 
+class ExactResolutionUnavailable extends Error {
+  constructor(readonly resolution: ExactResolution) {
+    super("Chưa xác minh được toàn văn trong lượt tra cứu.");
+  }
+}
+
 const cachedExactDocument = unstable_cache(
-  resolveExactOfficialDocumentUncached,
-  ["thue-ro-exact-official-document-v3"],
+  async (number: string) => {
+    const resolution = await resolveExactOfficialDocumentUncached(number);
+    if (!resolution.document) throw new ExactResolutionUnavailable(resolution);
+    return resolution;
+  },
+  ["thue-ro-exact-official-document-v4"],
   { revalidate: DOCUMENT_REVALIDATE_SECONDS, tags: ["official-legal-documents"] },
 );
 
@@ -439,6 +476,7 @@ export async function resolveExactOfficialDocument(number: string) {
   try {
     return await cachedExactDocument(normalizeFullNumber(number));
   } catch (error) {
+    if (error instanceof ExactResolutionUnavailable) return error.resolution;
     if (!incrementalCacheUnavailable(error)) throw error;
     return resolveExactOfficialDocumentUncached(normalizeFullNumber(number));
   }

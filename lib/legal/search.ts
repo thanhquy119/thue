@@ -210,7 +210,7 @@ const cachedDocumentFromSource = unstable_cache(
       provisions,
     };
   },
-  ["thue-ro-official-document-v6"],
+  ["thue-ro-official-document-v7"],
   { revalidate: DOCUMENT_REVALIDATE_SECONDS, tags: ["official-legal-documents"] },
 );
 
