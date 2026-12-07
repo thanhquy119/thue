@@ -1,3 +1,4 @@
+import { legalIdentifier } from "./legal-effectivity.ts";
 import { extractExactLegalNumber } from "./durable-document-lookup-core.ts";
 import { createHash } from "node:crypto";
 import type { DurableLegalSource } from "./durable-ingestion-types.ts";
@@ -130,20 +131,21 @@ export function parseLatestGovernmentTaxDocuments(
   return documents.slice(0, 20);
 }
 
-export function parseLatestGazetteTaxDocuments(html: string, baseUrl: string): DurableLegalSource[] {
+export function parseLatestGazetteTaxDocuments(html: string, baseUrl: string, expectedNumber?: string): DurableLegalSource[] {
   const matches = [...html.matchAll(/<a\b[^>]*href=["']([^"']*\/van-ban\/[^"']+\.htm)["'][^>]*>([\s\S]*?)<\/a>/giu)];
   const documents: DurableLegalSource[] = [];
   const seen = new Set<string>();
   for (const [index, match] of matches.entries()) {
     const title = stripTags(match[2]);
     const number = extractExactLegalNumber(title);
-    if (!number || seen.has(number) || !TAX_TOPIC.test(title)) continue;
+    if (!number || seen.has(number)) continue;
+    if (expectedNumber ? legalIdentifier(number) !== legalIdentifier(expectedNumber) : !TAX_TOPIC.test(title)) continue;
     const url = URL.parse(decodeHtml(match[1]), baseUrl);
     if (!url || url.origin !== "https://congbao.chinhphu.vn") continue;
     const position = (match.index ?? 0) + match[0].length;
     const fields = stripTags(html.slice(position, Math.min(matches[index + 1]?.index ?? html.length, position + 2_500)));
     const attributes = extractOfficialMetadataFromText(fields, number);
-    if (!attributes.issuedDate) continue;
+    if (!attributes.issuedDate && !expectedNumber) continue;
     seen.add(number);
     documents.push({
       number,
@@ -176,6 +178,15 @@ export async function discoverLatestGovernmentTaxDocuments() {
     ...LATEST_GAZETTE_URLS.map(async (url) => parseLatestGazetteTaxDocuments(await latestPublicationHtml(url), url)),
   ]);
   return settled.flatMap((result) => result.status === "fulfilled" ? result.value : []);
+}
+
+export async function findExactGovernmentPublication(number: string) {
+  const results = await Promise.allSettled([
+    latestPublicationHtml(LATEST_GOVERNMENT_DOCUMENTS_URL).then((html) =>
+      parseLatestGovernmentTaxDocuments(html).filter((document) => legalIdentifier(document.number) === legalIdentifier(number))),
+    ...LATEST_GAZETTE_URLS.map(async (url) => parseLatestGazetteTaxDocuments(await latestPublicationHtml(url), url, number)),
+  ]);
+  return results.flatMap((result) => result.status === "fulfilled" ? result.value : []);
 }
 
 export function latestGovernmentDocumentFingerprint(documents: DurableLegalSource[]) {

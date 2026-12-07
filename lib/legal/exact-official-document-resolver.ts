@@ -1,3 +1,4 @@
+import { findExactGovernmentPublication } from "./latest-government-tax-feed.ts";
 import { findOfficialRegistryRecords } from "./official-effectivity-fetch.ts";
 import { reviewedPublicationSources } from "./reviewed-publications.ts";
 import { readFastTaxDiscoveryIndex } from "./fast-tax-discovery-store.ts";
@@ -299,7 +300,7 @@ function exactLegacySources(number: string, sources: Awaited<ReturnType<typeof d
 export async function discoverExactOfficialSources(number: string) {
   const reviewed = reviewedPublicationSources(number);
   if (reviewed.length) return reviewed;
-  const [gazette, discovery, registry] = await Promise.all([
+  const [gazette, discovery, registry, publicListings] = await Promise.all([
     discoverExactGazetteSources(number).catch(() => []),
     discoverOfficialSources(number).then((result) => exactLegacySources(number, result.sources)).catch(() => []),
     findOfficialRegistryRecords(number).then((entries) => entries.map((entry): DurableLegalSource => ({
@@ -313,12 +314,13 @@ export async function discoverExactOfficialSources(number: string) {
       sourceUrl: entry.textUrl,
       sourceLabel: "Cơ sở dữ liệu quốc gia về văn bản pháp luật",
     }))),
+    findExactGovernmentPublication(number),
   ]);
-  const indexed = gazette.length || discovery.length || registry.length ? null :
+  const indexed = gazette.length || discovery.length || registry.length || publicListings.length ? null :
     (await readFastTaxDiscoveryIndex().catch(() => null))?.candidates[normalizeDocumentNumber(number)];
 
   const seen = new Set<string>();
-  return [...gazette, ...discovery, ...registry, ...(indexed && isAllowedLegalSource(indexed.sourceUrl) ? [indexed] : [])]
+  return [...gazette, ...discovery, ...publicListings, ...registry, ...(indexed && isAllowedLegalSource(indexed.sourceUrl) ? [indexed] : [])]
     .filter((source) => {
       if (!source.sourceUrl || seen.has(source.sourceUrl)) return false;
       seen.add(source.sourceUrl);

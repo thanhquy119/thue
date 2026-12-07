@@ -1,3 +1,4 @@
+import { parseLatestGazetteTaxDocuments } from "../lib/legal/latest-government-tax-feed.ts";
 import assert from "node:assert/strict";
 import test from "node:test";
 import { buildLegalReaderBlocks } from "../lib/legal/reader-layout.ts";
@@ -67,4 +68,14 @@ test("uses a table only for reliable header or cell boundaries and keeps ordinar
   const blocks = buildLegalReaderBlocks(text);
   assert.deepEqual(blocks.map((block) => block.kind), ["clause", "clause", "table"]);
   assert.deepEqual(blocks.find((block) => block.kind === "table")?.rows[2], ["2", "440106", "Vật lý"]);
+});
+
+test("resolves exact identifiers from the public Gazette HTML even without a search API record", () => {
+  const html = `<a href="/van-ban/thong-tu-167-2026-tt-btc.htm">Thông tư số 167/2026/TT-BTC quy định miễn phí thăm quan</a>
+    <span>Ban hành: 10/11/2026</span>
+    <a href="/van-ban/thong-tu-167-2026-tt-byt.htm">Thông tư số 167/2026/TT-BYT về hồ sơ</a>`;
+  const source = "https://congbao.chinhphu.vn/van-ban-dang-cong-bao.htm";
+  assert.deepEqual(parseLatestGazetteTaxDocuments(html, source, "167/2026/TT-BTC").map((item) => item.number), ["167/2026/TT-BTC"]);
+  assert.deepEqual(parseLatestGazetteTaxDocuments(html, source, "167/2026/TT-BYT").map((item) => item.number), ["167/2026/TT-BYT"]);
+  assert.deepEqual(parseLatestGazetteTaxDocuments(html, source, "167/2025/TT-BTC"), []);
 });
