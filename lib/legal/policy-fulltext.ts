@@ -105,7 +105,7 @@ function articleLinks(html: string, pageUrl: string, number: string) {
     });
 }
 
-export async function discoverPolicyFullTextUrls(number: string) {
+export async function discoverPolicyFullTextUrls(number: string, signal = AbortSignal.timeout(6_000)) {
   const encoded = encodeURIComponent(number);
   const pages = [
     ...DISCOVERY_PAGES.map((path) => `${ORIGIN}${path}${encoded}`),
@@ -114,8 +114,9 @@ export async function discoverPolicyFullTextUrls(number: string) {
   ];
   const urls: string[] = [];
   for (const pageUrl of pages) {
+    if (signal.aborted) break;
     try {
-      const source = await fetchDurableLegalBuffer(pageUrl);
+      const source = await fetchDurableLegalBuffer(pageUrl, 0, AbortSignal.any([signal, AbortSignal.timeout(2_500)]));
       const mime = source.response.headers.get("content-type")?.toLocaleLowerCase("en") ?? "";
       if (!mime.includes("html")) continue;
       urls.push(...articleLinks(source.buffer.toString("utf8"), source.url, number));
@@ -164,12 +165,13 @@ function titleFromHtml(html: string, number: string) {
   return htmlToText(h1 || title || "") || `Văn bản số ${number}`;
 }
 
-export async function discoverPolicyAttachmentSources(number: string) {
-  const articleUrls = await discoverPolicyFullTextUrls(number);
+export async function discoverPolicyAttachmentSources(number: string, signal = AbortSignal.timeout(9_000)) {
+  const articleUrls = await discoverPolicyFullTextUrls(number, signal);
   const sources: DurableLegalSource[] = [];
   for (const articleUrl of articleUrls) {
+    if (signal.aborted) break;
     try {
-      const fetched = await fetchDurableLegalBuffer(articleUrl);
+      const fetched = await fetchDurableLegalBuffer(articleUrl, 0, signal);
       const html = fetched.buffer.toString("utf8");
       const title = titleFromHtml(html, number);
       const attachments = extractOfficialAttachmentUrls(html, fetched.url)
@@ -267,11 +269,12 @@ export function extractCompletePolicyArticleText(html: string, number: string) {
   return candidates[0] ?? null;
 }
 
-export async function loadPolicyFullTextDocument(number: string): Promise<DocumentDetail | null> {
-  const urls = await discoverPolicyFullTextUrls(number);
+export async function loadPolicyFullTextDocument(number: string, signal = AbortSignal.timeout(9_000)): Promise<DocumentDetail | null> {
+  const urls = await discoverPolicyFullTextUrls(number, signal);
   for (const url of urls) {
+    if (signal.aborted) break;
     try {
-      const source = await fetchDurableLegalBuffer(url);
+      const source = await fetchDurableLegalBuffer(url, 0, signal);
       const html = source.buffer.toString("utf8");
       const text = extractCompletePolicyArticleText(html, number);
       if (!text || looksLikeGovernmentPortalShell(text)) continue;

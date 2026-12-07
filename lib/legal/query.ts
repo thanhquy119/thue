@@ -1,3 +1,4 @@
+import { extractExactLegalNumber } from "./durable-document-lookup-core.ts";
 import type { SearchHint } from "./types";
 
 const DIACRITICS = /[\u0300-\u036f]/g;
@@ -161,7 +162,12 @@ function trailingNamedIdentifier(normalized: string, type: string | null) {
 
 export function extractSearchHint(query: string): SearchHint {
   const normalized = normalizeLegalQuery(query);
-  const type = TYPE_PATTERNS.find(([pattern]) => pattern.test(normalized))?.[1] ?? null;
+  const explicitNumber = extractExactLegalNumber(query);
+  const numberParts = explicitNumber?.split("/") ?? [];
+  const explicitType = explicitNumber
+    ? TYPE_PATTERNS.find(([pattern]) => pattern.test(normalizeLegalQuery(numberParts.at(-1) ?? "")))?.[1]
+    : null;
+  const type = explicitType ?? TYPE_PATTERNS.find(([pattern]) => pattern.test(normalized))?.[1] ?? null;
   const fullIdentifier = normalized.match(
     /\b(\d{1,4})\s*[/-]\s*(20\d{2})\s*[/-]\s*(?:nd-cp|tt-[a-z0-9-]+|nq-[a-z0-9-]+|qd-[a-z0-9-]+|qh\d*|ubtvqh\d*)\b/,
   );
@@ -173,12 +179,14 @@ export function extractSearchHint(query: string): SearchHint {
   const trailingIdentifier = trailingNamedIdentifier(normalized, type);
   const namedYear = normalized.match(/\bnam\s+(20\d{2})\b/)?.[1] ?? null;
   const match = fullIdentifier ?? compactIdentifier ?? slashIdentifier ?? directIdentifier;
-  const number = plausibleDocumentNumber(match?.[1]) ?? trailingIdentifier?.number ?? null;
-  const year = match?.[2] ?? trailingIdentifier?.year ?? (number ? namedYear : null);
+  const number = numberParts[0] ?? plausibleDocumentNumber(match?.[1]) ?? trailingIdentifier?.number ?? null;
+  const year = (numberParts.length === 3 ? numberParts[1] : null) ?? match?.[2] ?? trailingIdentifier?.year ?? (number ? namedYear : null);
   const hasQuestionLanguage = QUESTION_PATTERNS.test(normalized);
   const wordCount = normalized.split(" ").filter(Boolean).length;
   const looksLikeDocumentLookup = Boolean(type && (number || (!hasQuestionLanguage && wordCount <= 18)));
-  const asksQuestion = hasQuestionLanguage || (!looksLikeDocumentLookup && wordCount >= 4);
+  const lookupVerb = /^(?:tim(?: kiem)?|tra cuu|xem|mo)(?:\s|$)/u.test(normalized);
+  const explicitQuestion = query.includes("?") || /\b(?:the nao|duoc khong|co phai|bao nhieu|bao gio|tai sao|van ban nao|con hieu luc khong|la gi|ky nao|mau nao)\b/u.test(normalized);
+  const asksQuestion = !(lookupVerb && !explicitQuestion) && (hasQuestionLanguage || (!explicitNumber && !looksLikeDocumentLookup && wordCount >= 4));
 
   return { normalized, number, year, type, asksQuestion };
 }

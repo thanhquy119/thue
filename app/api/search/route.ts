@@ -1,3 +1,7 @@
+import { isLatestTaxSearch, latestTaxSearchResponse } from "@/lib/legal/latest-tax-search";
+import { extractExactLegalNumber } from "@/lib/legal/durable-document-lookup-core";
+import { inactiveLegalStatus, knownInactiveLegalNumber, legalStatusOnDate } from "@/lib/legal/legal-effectivity";
+import { checkCandidateEffectivity, checkDocumentEffectivity, readEffectivity } from "@/lib/legal/official-effectivity-fetch";
 import { unstable_cache } from "next/cache";
 import { NextResponse } from "next/server";
 import { rejectPortalShellDocument } from "@/lib/legal/document-quality";
@@ -16,7 +20,6 @@ import {
   analyzeTaxQuestion,
   clarificationForTaxQuestion,
   enrichTaxQuestion,
-  type TaxQuestionPlan,
 } from "@/lib/legal/question-intelligence";
 import { searchTaxLawRobust } from "@/lib/legal/robust-search";
 import {
@@ -38,12 +41,6 @@ const CIRCULAR_89_2026_PAGE =
 const CIRCULAR_89_2026_DOCX =
   "https://baocaotaichinh.vn/tintuc/download?file=294987317thong-tu-so-89_2026_tt-btc.docx";
 
-// Chỉ giữ số hiệu đã được xác minh chắc chắn là hết hiệu lực toàn bộ.
-// Không suy đoán từ tuổi văn bản hoặc từ tiêu đề của văn bản bãi bỏ văn bản khác.
-const VERIFIED_EXPIRED_DOCUMENTS = new Set(
-  ["89/2017/TT-BTC"].map((number) => normalizeIdentifier(number)),
-);
-
 function normalizeIdentifier(value: string) {
   return value
     .normalize("NFD")
@@ -60,10 +57,6 @@ function normalizeDocumentText(value: string) {
     .replace(/[ ]{2,}/g, " ")
     .replace(/\n{3,}/g, "\n\n")
     .trim();
-}
-
-function isExpiredNumber(number: string) {
-  return VERIFIED_EXPIRED_DOCUMENTS.has(normalizeIdentifier(number));
 }
 
 function isFinanceIssuer(candidate: SearchCandidate) {
@@ -112,26 +105,31 @@ function uniqueCandidates(candidates: SearchCandidate[]) {
   });
 }
 
-function filterExpiredResponse(result: TaxSearchResponse): TaxSearchResponse {
-  const candidates = (result.candidates ?? []).filter((candidate) => !isExpiredNumber(candidate.number));
-  const documentExpired =
-    result.document &&
-    (isExpiredNumber(result.document.number) || ["expired", "repealed"].includes(result.document.status));
-
-  if (documentExpired && result.document) {
+async function finalizeResponse(raw: TaxSearchResponse) {
+  const result = rejectPortalShellDocument(raw);
+  const [document, candidates] = await Promise.all([
+    result.document ? checkDocumentEffectivity(result.document) : null,
+    Promise.all((result.candidates ?? []).map(checkCandidateEffectivity)),
+  ]);
+  const inactive = document && inactiveLegalStatus(document.status) ? document :
+    candidates.find((candidate) => inactiveLegalStatus(candidate.status));
+  const visible = candidates.filter((candidate) => !inactiveLegalStatus(candidate.status));
+  const inactiveIngestion = result.ingestion && (
+    knownInactiveLegalNumber(result.ingestion.number) || normalizeIdentifier(result.ingestion.number) === normalizeIdentifier(inactive?.number ?? "")
+  );
+  if ((document && inactiveLegalStatus(document.status)) || (!document && inactive && !visible.length)) {
+    const status = inactive?.status;
+    const label = status === "suspended" ? "đang ngưng hiệu lực thi hành" : status === "repealed" ? "đã bị bãi bỏ" : "đã hết hiệu lực toàn bộ";
     return {
       ...result,
-      direct_answer: `${result.document.number} đã hết hiệu lực toàn bộ nên không được hiển thị trong danh sách văn bản hiện hành.`,
+      direct_answer: `${inactive?.number} ${label}.`,
       document: null,
-      candidates,
+      ingestion: undefined,
+      candidates: visible,
       confidence: 1,
     };
   }
-  return { ...result, candidates };
-}
-
-function finalizeResponse(result: TaxSearchResponse) {
-  return rejectPortalShellDocument(filterExpiredResponse(result));
+  return { ...result, document, candidates: visible, ingestion: inactiveIngestion ? undefined : result.ingestion };
 }
 
 function clarificationResponse(query: string, message: string): TaxSearchResponse {
@@ -144,55 +142,6 @@ function clarificationResponse(query: string, message: string): TaxSearchRespons
     warnings: [],
     confidence: 0.3,
     retrieved_at: new Date().toISOString(),
-  };
-}
-
-function guardQuestionEffectiveStatus(
-  query: string,
-  plan: TaxQuestionPlan,
-  result: TaxSearchResponse,
-): TaxSearchResponse {
-  const document = result.document;
-  if (!document || result.query_kind !== "question") return result;
-  const warnings = [...result.warnings];
-  const currentYear = new Date().getFullYear();
-  const asksFuturePeriod = plan.explicitYears.some((year) => Number(year) > currentYear);
-
-  if (document.status === "upcoming" && !asksFuturePeriod) {
-    warnings.push(
-      `${document.number} chưa có hiệu lực tại thời điểm hiện tại nên không được dùng làm căn cứ duy nhất cho nghiệp vụ đang áp dụng.`,
-    );
-    return {
-      ...result,
-      query_normalized: normalizeLegalQuery(query),
-      direct_answer: `Đã tìm thấy ${document.number}, nhưng văn bản này chưa có hiệu lực tại thời điểm hiện tại. Hệ thống chưa dùng nội dung đó để kết luận cho nghiệp vụ đang áp dụng; cần tiếp tục đối chiếu văn bản hiện hành trước ngày hiệu lực của văn bản này.`,
-      warnings: Array.from(new Set(warnings)),
-      confidence: Math.min(result.confidence, 0.45),
-    };
-  }
-
-  if (document.status === "unknown") {
-    warnings.push(
-      `Chưa xác minh đầy đủ trạng thái hiệu lực của ${document.number}; cần kiểm tra lại trước khi áp dụng cho hồ sơ thực tế.`,
-    );
-    return {
-      ...result,
-      query_normalized: normalizeLegalQuery(query),
-      warnings: Array.from(new Set(warnings)),
-      confidence: Math.min(result.confidence, 0.62),
-    };
-  }
-
-  if (document.status === "partially_effective") {
-    warnings.push(
-      `${document.number} chỉ còn hiệu lực một phần; cần đối chiếu đúng Điều/Khoản chưa bị sửa đổi, thay thế hoặc bãi bỏ.`,
-    );
-  }
-
-  return {
-    ...result,
-    query_normalized: normalizeLegalQuery(query),
-    warnings: Array.from(new Set(warnings)),
   };
 }
 
@@ -289,7 +238,7 @@ async function circular892026Response(): Promise<TaxSearchResponse> {
 async function financeCircular89Response(query: string): Promise<TaxSearchResponse> {
   const base = await searchTaxLawRobust(query);
   const candidates = uniqueCandidates([recentCandidate(), ...(base.candidates ?? [])])
-    .filter((candidate) => isCircular89(candidate) && isFinanceIssuer(candidate) && !isExpiredNumber(candidate.number))
+    .filter((candidate) => isCircular89(candidate) && isFinanceIssuer(candidate) && !knownInactiveLegalNumber(candidate.number))
     .sort((left, right) => (right.issued_date || "").localeCompare(left.issued_date || ""))
     .slice(0, 10);
 
@@ -320,39 +269,21 @@ function recentAnchoredNumber(reference: ReturnType<typeof extractAnchoredRefere
 
 async function anchoredQuestionResponse(query: string): Promise<TaxSearchResponse> {
   const references = extractAnchoredReferences(query).slice(0, 3);
-  const documents: DocumentDetail[] = [];
-  const seen = new Set<string>();
-
-  for (const reference of references) {
+  const found = await Promise.all(references.map(async (reference) => {
     try {
-      let document: DocumentDetail | null = null;
-      const isCircular892026 =
-        reference.type === "Thông tư" &&
-        reference.number === "89" &&
-        reference.year === "2026" &&
-        (!reference.suffix || reference.suffix === "TT-BTC");
       const verifiedNumber = recentAnchoredNumber(reference);
-
-      if (isCircular892026) {
-        document = await loadCircular892026();
-      } else if (verifiedNumber) {
-        document = await loadRecentVerifiedDocument(verifiedNumber);
-      } else {
-        const result = await searchTaxLawRobust(reference.lookupQuery);
-        if (result.document && referenceMatchesDocument(reference, result.document)) {
-          document = result.document;
-        }
-      }
-
-      if (!document || isExpiredNumber(document.number) || ["expired", "repealed"].includes(document.status)) continue;
-      const key = normalizeIdentifier(document.number);
-      if (seen.has(key)) continue;
-      seen.add(key);
-      documents.push(document);
+      const isCircular892026 = reference.type === "Thông tư" && reference.number === "89" && reference.year === "2026" &&
+        (!reference.suffix || reference.suffix === "TT-BTC");
+      const document = isCircular892026 ? await loadCircular892026() : verifiedNumber
+        ? await loadRecentVerifiedDocument(verifiedNumber)
+        : (await searchTaxLawRobust(reference.lookupQuery)).document;
+      if (!document || !referenceMatchesDocument(reference, document)) return null;
+      return await checkDocumentEffectivity(document);
     } catch {
-      // Mỗi văn bản neo được xử lý độc lập; không thay thế bằng kết quả gần giống.
+      return null;
     }
-  }
+  }));
+  const documents = [...new Map(found.flatMap((document) => document ? [[normalizeIdentifier(document.number), document]] : [])).values()];
 
   return answerQuestionFromAnchors(query, documents);
 }
@@ -383,33 +314,58 @@ export async function POST(request: Request) {
 
   try {
     if (isAnchoredLegalQuestion(query)) {
-      return NextResponse.json(finalizeResponse(await anchoredQuestionResponse(query)), {
+      return NextResponse.json(await finalizeResponse(await anchoredQuestionResponse(query)), {
         headers: { "cache-control": "no-store" },
       });
     }
 
-    if (queryRequestsCircular892026(query)) {
-      return NextResponse.json(await circular892026Response(), { headers: { "cache-control": "no-store" } });
-    }
-
-    if (queryRequestsFinanceCircular89(query)) {
-      return NextResponse.json(finalizeResponse(await financeCircular89Response(query)), {
-        headers: { "cache-control": "no-store" },
-      });
+    if (isLatestTaxSearch(query)) {
+      return NextResponse.json(await latestTaxSearchResponse(query), { headers: { "cache-control": "no-store" } });
     }
 
     const hint = extractSearchHint(query);
+    const exact = extractExactLegalNumber(query);
+    if (!hint.asksQuestion && exact && knownInactiveLegalNumber(exact)) {
+      const expired = await searchTaxLawRobust(exact);
+      return NextResponse.json(expired, { headers: { "cache-control": "no-store" } });
+    }
+    if (!hint.asksQuestion && (exact ? exact === CIRCULAR_89_2026_NUMBER : queryRequestsCircular892026(query))) {
+      return NextResponse.json(await finalizeResponse(await circular892026Response()), { headers: { "cache-control": "no-store" } });
+    }
+
+    if (!hint.asksQuestion && !hint.year && !exact && queryRequestsFinanceCircular89(query)) {
+      return NextResponse.json(await finalizeResponse(await financeCircular89Response(query)), {
+        headers: { "cache-control": "no-store" },
+      });
+    }
+
     const plan = analyzeTaxQuestion(query);
-    if (!hint.asksQuestion && !plan.isQuestion) {
-      const recent = await recentVerifiedDocumentResponse(query);
+    const asksQuestion = hint.asksQuestion || (plan.isQuestion && !exact && !/^(?:tim|tra cuu|xem|mo)\s/u.test(hint.normalized));
+    if (!asksQuestion) {
+      const [recent, effectivity] = await Promise.all([
+        recentVerifiedDocumentResponse(query),
+        exact ? readEffectivity(exact) : null,
+      ]);
+      if (exact && effectivity && inactiveLegalStatus(legalStatusOnDate(effectivity))) {
+        const expired = await finalizeResponse({
+          query_normalized: hint.normalized, query_kind: "document", direct_answer: "", document: null,
+          retrieved_at: new Date().toISOString(), confidence: 1, warnings: [],
+          candidates: [{
+            id: exact, number: exact, title: exact, type: hint.type ?? "Văn bản", issuer: "", issued_date: null,
+            source_url: effectivity.sourceUrl ?? "", source_label: "Cơ sở dữ liệu quốc gia về văn bản pháp luật",
+            status: legalStatusOnDate(effectivity), status_source_url: effectivity.sourceUrl,
+          }],
+        });
+        return NextResponse.json(expired, { headers: { "cache-control": "no-store" } });
+      }
       if (recent) {
-        return NextResponse.json(finalizeResponse(recent), {
+        return NextResponse.json(await finalizeResponse(recent), {
           headers: { "cache-control": "no-store" },
         });
       }
     }
 
-    if (hint.asksQuestion || plan.isQuestion) {
+    if (asksQuestion) {
       const clarification = clarificationForTaxQuestion(query, plan);
       if (clarification) {
         return NextResponse.json(clarificationResponse(query, clarification), {
@@ -418,17 +374,17 @@ export async function POST(request: Request) {
       }
 
       const enrichedQuery = enrichTaxQuestion(query, plan);
-      const result = finalizeResponse(await searchTaxLawRobust(enrichedQuery));
-      return NextResponse.json(guardQuestionEffectiveStatus(query, plan, result), {
+      const result = await finalizeResponse(await searchTaxLawRobust(enrichedQuery, query, true));
+      return NextResponse.json(result, {
         headers: { "cache-control": "no-store" },
       });
     }
 
     const result = await searchTaxLawRobust(query);
-    return NextResponse.json(finalizeResponse(result), { headers: { "cache-control": "no-store" } });
-  } catch (error) {
+    return NextResponse.json(await finalizeResponse(result), { headers: { "cache-control": "no-store" } });
+  } catch {
     return NextResponse.json(
-      { error: error instanceof Error ? error.message : "Không thể tra cứu lúc này." },
+      { error: "Chưa kết nối được nguồn văn bản. Vui lòng thử lại sau ít phút." },
       { status: 502, headers: { "cache-control": "no-store" } },
     );
   }

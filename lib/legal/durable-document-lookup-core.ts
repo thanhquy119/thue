@@ -2,11 +2,11 @@ import type { DurablePublishedRevision } from "./durable-document-store.ts";
 import type { DurableIngestionState } from "./durable-ingestion-types.ts";
 import type { TaxSearchResponse } from "./types.ts";
 
-const EXACT_NUMBER_PATTERN = /\b\d{1,4}\s*\/\s*20\d{2}\s*\/\s*(?:TT-[A-ZĐ0-9-]+|NĐ-CP|QĐ-[A-ZĐ0-9-]+|NQ-[A-ZĐ0-9-]+|QH\d*|UBTVQH\d*)\b/iu;
+export const LEGAL_NUMBER_PATTERN = /\b\d{1,7}(?:\.\d+)?\s*\/\s*(?:19\d{2}|20\d{2})\s*\/\s*(?:[A-ZĐ]{2,}[A-ZĐ0-9-]*|QH\d*)\b|\b\d{1,7}(?:\.\d+)?\s*\/\s*(?:[A-ZĐ]{2,}[A-ZĐ0-9]*-[A-ZĐ0-9]+(?:-[A-ZĐ0-9]+)*|UBTVQH\d*)\b/iu;
 
 export function extractExactLegalNumber(value: string) {
-  const match = value.match(EXACT_NUMBER_PATTERN)?.[0];
-  return match ? match.replace(/\s+/g, "").toLocaleUpperCase("vi") : null;
+  const match = value.match(LEGAL_NUMBER_PATTERN)?.[0];
+  return match ? match.replace(/\s+/g, "").replace(/ND-CP/giu, "NĐ-CP").replace(/QD-/giu, "QĐ-").toLocaleUpperCase("vi") : null;
 }
 
 function compactPageRanges(pages: number[]) {

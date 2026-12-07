@@ -1,3 +1,4 @@
+import { vietnamLegalDate } from "./legal-effectivity.ts";
 import { discoverOfficialSources as discoverViaRss } from "./discovery";
 import {
   analyzeTaxQuestion,
@@ -156,34 +157,28 @@ function deterministicHouseholdRevenueAnswer(query: string, evidence: OfficialEv
   return null;
 }
 
-async function callModel(model: string, input: string, system: string) {
-  const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), 30_000);
-  try {
-    const response = await fetch(
-      `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent`,
-      {
-        method: "POST",
-        signal: controller.signal,
-        headers: {
-          "content-type": "application/json",
-          "x-goog-api-key": apiKey(),
-        },
-        body: JSON.stringify({
-          systemInstruction: { parts: [{ text: system }] },
-          contents: [{ role: "user", parts: [{ text: input }] }],
-          generationConfig: {
-            temperature: 0.02,
-            maxOutputTokens: 2_400,
-          },
-        }),
+async function callModel(model: string, input: string, system: string, signal: AbortSignal) {
+  const response = await fetch(
+    `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent`,
+    {
+      method: "POST",
+      signal,
+      headers: {
+        "content-type": "application/json",
+        "x-goog-api-key": apiKey(),
       },
-    );
-    const payload = (await response.json().catch(() => ({}))) as GeminiResponse;
-    return { response, payload };
-  } finally {
-    clearTimeout(timer);
-  }
+      body: JSON.stringify({
+        systemInstruction: { parts: [{ text: system }] },
+        contents: [{ role: "user", parts: [{ text: input }] }],
+        generationConfig: {
+          temperature: 0.02,
+          maxOutputTokens: 2_400,
+        },
+      }),
+    },
+  );
+  const payload = (await response.json().catch(() => ({}))) as GeminiResponse;
+  return { response, payload };
 }
 
 async function callGemini(input: string, system: string) {
@@ -191,16 +186,18 @@ async function callGemini(input: string, system: string) {
 
   let lastStatus = 0;
   let lastMessage = "";
+  const budget = AbortSignal.timeout(13_000);
 
   for (const model of geminiModelCandidates()) {
     try {
-      const { response, payload } = await callModel(model, input, system);
+      const { response, payload } = await callModel(model, input, system, AbortSignal.any([budget, AbortSignal.timeout(8_000)]));
       if (response.ok) return payload;
       lastStatus = response.status;
       lastMessage = typeof payload.error?.message === "string" ? payload.error.message : "";
       if (![404, 429, 500, 502, 503, 504].includes(response.status)) break;
     } catch (error) {
-      if (error instanceof Error && error.name === "AbortError") {
+      if (budget.aborted) break;
+      if (error instanceof Error && ["AbortError", "TimeoutError"].includes(error.name)) {
         lastMessage = "Gemini phản hồi quá chậm.";
         continue;
       }
@@ -316,15 +313,19 @@ export async function discoverOfficialSources(query: string): Promise<GeminiDisc
 }
 
 export async function answerFromOfficialEvidence(query: string, evidence: OfficialEvidence[]) {
+  if (!evidence.length || !evidence.some((item) => item.excerpts.length)) {
+    throw new GeminiUnavailableError("Chưa có Điều/Khoản đủ liên quan để tổng hợp câu trả lời.");
+  }
   const deterministic = deterministicHouseholdRevenueAnswer(query, evidence);
   if (deterministic) return deterministic;
 
   const payload = await callGemini(
-    JSON.stringify({ current_date: new Date().toISOString().slice(0, 10), query, evidence }),
+    JSON.stringify({ current_date: vietnamLegalDate(), query, evidence }),
     "Bạn là trợ lý tra cứu pháp luật thuế Việt Nam. Chỉ được kết luận từ evidence đã cung cấp, không dùng trí nhớ riêng và không suy đoán. " +
       "Trước khi trả lời, phải so sánh ngày ban hành, ngày hiệu lực và quan hệ sửa đổi/bổ sung thể hiện trong tiêu đề hoặc nội dung. " +
       "Khi văn bản mới sửa đổi, bổ sung hoặc thay thế quy định cũ, phải áp dụng nội dung mới; tuyệt đối không lặp lại ngưỡng, mức thuế hoặc thủ tục cũ. " +
       "Không được đưa ra số tiền, tỷ lệ phần trăm, thời hạn hoặc ngưỡng nếu dữ kiện đó không xuất hiện rõ trong evidence. " +
+      "Mở đầu bằng câu trả lời trực tiếp, sau đó nêu điều kiện, ngoại lệ và bước xử lý cần thiết. Ghi rõ kỳ tính thuế hoặc thời điểm áp dụng. Với văn bản còn hiệu lực một phần, chỉ kết luận khi đoạn trích xác nhận đúng quy định còn áp dụng. " +
       "Nếu câu hỏi thiếu dữ kiện để áp dụng cho một trường hợp cụ thể, phải nêu rõ dữ kiện còn thiếu thay vì tự giả định. " +
       "Nếu các evidence mâu thuẫn mà chưa đủ căn cứ xác định văn bản hiện hành, phải nói rõ chưa thể kết luận thay vì chọn tùy ý. " +
       "Mỗi kết luận quan trọng phải ghi số hiệu văn bản và Điều/Khoản nếu chúng xuất hiện trong evidence. " +

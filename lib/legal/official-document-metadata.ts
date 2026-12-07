@@ -11,7 +11,7 @@ function normalizeWhitespace(value: string) {
 }
 
 export function parseOfficialDate(value: string) {
-  const iso = value.match(/\b(20\d{2})-(\d{1,2})-(\d{1,2})\b/u);
+  const iso = value.match(/\b((?:19|20)\d{2})-(\d{1,2})-(\d{1,2})\b/u);
   if (iso) {
     const year = Number(iso[1]);
     const month = Number(iso[2]);
@@ -21,7 +21,7 @@ export function parseOfficialDate(value: string) {
     }
   }
 
-  const numeric = value.match(/\b(\d{1,2})[/.\-](\d{1,2})[/.\-](20\d{2})\b/u);
+  const numeric = value.match(/\b(\d{1,2})[/.\-](\d{1,2})[/.\-]((?:19|20)\d{2})\b/u);
   if (numeric) {
     const day = Number(numeric[1]);
     const month = Number(numeric[2]);
@@ -32,7 +32,7 @@ export function parseOfficialDate(value: string) {
   }
 
   const vietnamese = value.match(
-    /\bngày\s+(\d{1,2})\s+tháng\s+(\d{1,2})\s+năm\s+(20\d{2})\b/iu,
+    /\bngày\s+(\d{1,2})\s+tháng\s+(\d{1,2})\s+năm\s+((?:19|20)\d{2})\b/iu,
   );
   if (vietnamese) {
     const day = Number(vietnamese[1]);
@@ -47,7 +47,7 @@ export function parseOfficialDate(value: string) {
 }
 
 function validDateParts(year: number, month: number, day: number) {
-  if (year < 2000 || year > 2100 || month < 1 || month > 12 || day < 1 || day > 31) {
+  if (year < 1900 || year > 2100 || month < 1 || month > 12 || day < 1 || day > 31) {
     return false;
   }
   const date = new Date(Date.UTC(year, month - 1, day));
@@ -108,7 +108,7 @@ export function extractOfficialMetadataFromText(
 function ownEffectivityClause(text: string) {
   const normalized = normalizeWhitespace(text);
   const patterns = [
-    /(?:Nghị định|Thông tư|Luật|Nghị quyết|Quyết định|Văn bản)\s+này\s+có\s+hiệu\s+lực(?:\s+thi\s+hành)?(?:\s+kể)?\s+từ\s+(ngày\s+\d{1,2}\s+tháng\s+\d{1,2}\s+năm\s+20\d{2}|\d{1,2}[/.\-]\d{1,2}[/.\-]20\d{2})/iu,
+    /(?:Nghị định|Thông tư|Luật|Nghị quyết|Quyết định|Văn bản)\s+này\s+có\s+hiệu\s+lực(?:\s+thi\s+hành)?(?:\s+kể)?\s+từ\s+(ngày\s+\d{1,2}\s+tháng\s+\d{1,2}\s+năm\s+(?:19|20)\d{2}|\d{1,2}[/.\-]\d{1,2}[/.\-](?:19|20)\d{2})/iu,
     /(?:Nghị định|Thông tư|Luật|Nghị quyết|Quyết định|Văn bản)\s+này\s+có\s+hiệu\s+lực(?:\s+thi\s+hành)?\s+kể\s+từ\s+ngày\s+ký/iu,
   ];
   for (const pattern of patterns) {
@@ -118,7 +118,7 @@ function ownEffectivityClause(text: string) {
 
   const tail = normalized.slice(Math.floor(normalized.length * 0.68));
   return tail.match(
-    /\bcó\s+hiệu\s+lực(?:\s+thi\s+hành)?(?:\s+kể)?\s+từ\s+(ngày\s+\d{1,2}\s+tháng\s+\d{1,2}\s+năm\s+20\d{2}|\d{1,2}[/.\-]\d{1,2}[/.\-]20\d{2})/iu,
+    /\bcó\s+hiệu\s+lực(?:\s+thi\s+hành)?(?:\s+kể)?\s+từ\s+(ngày\s+\d{1,2}\s+tháng\s+\d{1,2}\s+năm\s+(?:19|20)\d{2}|\d{1,2}[/.\-]\d{1,2}[/.\-](?:19|20)\d{2})/iu,
   );
 }
 

@@ -1,3 +1,5 @@
+import { governmentResultRow } from "./latest-government-tax-feed.ts";
+import { LEGAL_NUMBER_PATTERN } from "./durable-document-lookup-core.ts";
 import { createHash } from "node:crypto";
 import { extractSearchHint, normalizeLegalQuery } from "./query";
 import type { OnlineLegalSource } from "./types";
@@ -19,6 +21,9 @@ type GazetteDocument = {
   loai_van_ban?: string;
   trich_yeu?: string;
   ngay_ban_hanh?: string;
+  ngay_hieu_luc?: string;
+  duong_dan?: string;
+  duong_dan_chi_tiet?: string;
   ten_co_quan?: string[];
   score?: number;
   noi_dung_lien_quan_tim_thay?: string;
@@ -36,8 +41,7 @@ const COMMON_HEADERS = {
   "user-agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/131 Safari/537.36",
   "accept-language": "vi-VN,vi;q=0.9,en;q=0.5",
 };
-const FULL_DOCUMENT_NUMBER =
-  /\b\d{1,4}\s*\/\s*20\d{2}\s*\/\s*(?:NĐ-CP|ND-CP|TT-[A-ZĐ0-9-]+|NQ-[A-ZĐ0-9-]+|QĐ-[A-ZĐa-z0-9-]+|QD-[A-Za-z0-9-]+|QH\d*|UBTVQH\d*)\b/iu;
+const FULL_DOCUMENT_NUMBER = LEGAL_NUMBER_PATTERN;
 
 function decodeHtml(value: string) {
   const named: Record<string, string> = {
@@ -98,7 +102,7 @@ function cookieHeader(headers: Headers) {
   return source.map((value) => value.split(";", 1)[0]).filter(Boolean).join("; ");
 }
 
-async function fetchWithTimeout(url: string, init: RequestInit, timeoutMs = 18_000) {
+async function fetchWithTimeout(url: string, init: RequestInit, timeoutMs = 6_000) {
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), timeoutMs);
   try {
@@ -144,7 +148,7 @@ async function searchGazetteDocuments(query: string): Promise<OnlineLegalSource[
       },
       body: JSON.stringify({ filters: {}, page: 1, page_size: 30, query: hint }),
     },
-    20_000,
+    8_000,
   );
   if (!response.ok) throw new Error(`API Công báo trả lỗi ${response.status}.`);
   const payload = (await response.json()) as GazetteSearchPayload;
@@ -153,7 +157,9 @@ async function searchGazetteDocuments(query: string): Promise<OnlineLegalSource[
   return (payload.data ?? [])
     .map((document) => {
       const attachment = preferredGazetteAttachment(document.danh_sach_tep_van_ban ?? []);
-      const url = attachment?.duong_dan?.trim() ?? "";
+      const pageUrl = [document.duong_dan_chi_tiet, document.duong_dan].find((value) =>
+        value?.startsWith("https://congbao.chinhphu.vn/van-ban/"));
+      const url = attachment?.duong_dan?.trim() || pageUrl || "";
       const number = document.so_ky_hieu?.trim() || document.tieu_de?.trim() || "Văn bản";
       const normalizedNumber = normalize(number);
       const exact = normalizedHint.length >= 4 && normalizedNumber === normalizedHint;
@@ -184,6 +190,8 @@ async function searchGazetteDocuments(query: string): Promise<OnlineLegalSource[
         document_type: type,
         issuer,
         issued_date: issuedDate,
+        effective_date: document.ngay_hieu_luc?.slice(0, 10) || null,
+        official_page_url: pageUrl,
       } satisfies OnlineLegalSource;
     })
     .filter((source) => source.url)
@@ -294,15 +302,13 @@ function parseGovernmentResults(html: string, hint: string): OnlineLegalSource[]
     } catch {
       continue;
     }
-    if (!new URL(url).hostname.endsWith("chinhphu.vn") || rows.some((row) => row.url === url)) continue;
+    if (new URL(url).origin !== "https://vanban.chinhphu.vn" || rows.some((row) => row.url === url)) continue;
 
     const title = stripTags(match[2]);
     if (!title) continue;
-    const start = Math.max(0, (match.index ?? 0) - 450);
-    const end = Math.min(html.length, (match.index ?? 0) + match[0].length + 1_100);
-    const snippet = stripTags(html.slice(start, end)).slice(0, 1_400);
+    const snippet = governmentResultRow(html, match.index ?? 0).slice(0, 1_400) || title;
     const combined = `${title} ${snippet}`;
-    const number = combined.match(FULL_DOCUMENT_NUMBER)?.[0]?.replace(/\s+/g, "") ?? "";
+    const number = (title.match(FULL_DOCUMENT_NUMBER) ?? snippet.match(FULL_DOCUMENT_NUMBER))?.[0]?.replace(/\s+/g, "") ?? "";
     const normalizedNumber = normalize(number);
     const exact = Boolean(number && normalizedNumber === normalizedHint);
     const related = Boolean(
@@ -322,6 +328,7 @@ function parseGovernmentResults(html: string, hint: string): OnlineLegalSource[]
       document_type: type,
       issuer: inferIssuer(number, combined) || undefined,
       issued_date: inferIssuedDate(combined),
+      official_page_url: url,
     });
   }
 

@@ -1,3 +1,9 @@
+import { extractExactLegalNumber } from "./durable-document-lookup-core.ts";
+import { currentLawDocuments } from "./current-law-safety.ts";
+import { inactiveLegalStatus, knownInactiveLegalNumber, legalIdentifier, vietnamLegalDate } from "./legal-effectivity.ts";
+import { checkDocumentEffectivity } from "./official-effectivity-fetch.ts";
+import { inferEffectiveDateFromLegalText, parseOfficialDate } from "./official-document-metadata.ts";
+import { hasUsableLegalDocumentText, looksLikeGovernmentPortalShell } from "./document-quality.ts";
 import { unstable_cache } from "next/cache";
 import { answerFromOfficialEvidence, discoverOfficialSources, GeminiUnavailableError } from "./gemini";
 import { extractFromUrl, parseLegalHierarchy, slugifyDocument } from "./ingestion";
@@ -50,8 +56,7 @@ function sourceScore(query: string, source: OnlineLegalSource) {
   if (hint.type && haystack.includes(normalizeLegalQuery(hint.type))) score += 0.8;
   if (source.document_number && exactSourceMatch(source, hint)) score += 2.2;
   if (hint.asksQuestion) {
-    score += yearScore(source.issued_date);
-    score += amendmentScore(`${source.title} ${source.snippet}`);
+    score += yearScore(source.issued_date) * 0.35;
   }
   return score;
 }
@@ -76,6 +81,9 @@ function sourceCandidate(source: OnlineLegalSource): SearchCandidate {
     issued_date: source.issued_date || null,
     source_url: source.url,
     source_label: source.source_label,
+    status: source.status,
+    status_source_url: source.status_source_url,
+    action_url: source.official_page_url ?? source.url,
   };
 }
 
@@ -89,6 +97,8 @@ function documentCandidate(document: DocumentDetail): SearchCandidate {
     issued_date: document.issued_date,
     source_url: document.source_url,
     source_label: document.source_label,
+    status: document.status,
+    status_source_url: document.status_source_url,
   };
 }
 
@@ -100,21 +110,6 @@ function uniqueCandidates(candidates: SearchCandidate[]) {
     seen.add(key);
     return true;
   });
-}
-
-function extractDocumentNumber(title: string, text: string, query: string) {
-  const sample = `${title}\n${text.slice(0, 8_000)}\n${query}`;
-  const full = sample.match(
-    /\b\d{1,4}\s*\/\s*20\d{2}\s*\/\s*(?:NĐ-CP|ND-CP|TT-[A-ZĐ0-9-]+|NQ-[A-ZĐ0-9-]+|QĐ-[A-ZĐ0-9-]+|QD-[A-Z0-9-]+|QH\d*|UBTVQH\d*)\b/iu,
-  )?.[0];
-  if (full) {
-    return full
-      .replace(/\s+/g, "")
-      .replace(/ND-CP/iu, "NĐ-CP")
-      .replace(/^QD-/iu, "QĐ-");
-  }
-  const hint = extractSearchHint(query);
-  return hint.number ? `${hint.number}${hint.year ? `/${hint.year}` : ""}` : "Chưa xác định số hiệu";
 }
 
 function inferType(number: string, title: string) {
@@ -153,16 +148,9 @@ function inferIssuedDate(text: string) {
   return dateFromVietnamese(text.slice(0, 12_000), /ngày\s+(\d{1,2})\s+tháng\s+(\d{1,2})\s+năm\s+(\d{4})/iu);
 }
 
-function inferEffectiveDate(text: string) {
-  return dateFromVietnamese(
-    text,
-    /(?:có hiệu lực(?: thi hành)?|hiệu lực thi hành)\s+(?:kể từ|từ)?\s*ngày\s+(\d{1,2})\s+tháng\s+(\d{1,2})\s+năm\s+(\d{4})/iu,
-  );
-}
-
 function inferStatus(effectiveDate: string | null): EffectiveStatus {
   if (!effectiveDate) return "unknown";
-  return effectiveDate > new Date().toISOString().slice(0, 10) ? "upcoming" : "effective";
+  return effectiveDate > vietnamLegalDate() ? "upcoming" : "effective";
 }
 
 function cleanTitle(sourceTitle: string, number: string) {
@@ -174,7 +162,7 @@ function cleanTitle(sourceTitle: string, number: string) {
 }
 
 const cachedDocumentFromSource = unstable_cache(
-  async (url: string, title: string, snippet: string, query: string): Promise<DocumentDetail> => {
+  async (url: string, title: string, expectedNumber: string, expectedEffectiveDate: string | null): Promise<DocumentDetail> => {
     const extracted = await extractFromUrl(url);
     if (extracted.requiresOcr) {
       throw new Error("Văn bản nguồn là PDF scan và hiện chưa có lớp chữ để hiển thị toàn văn.");
@@ -183,7 +171,14 @@ const cachedDocumentFromSource = unstable_cache(
       throw new Error("Nguồn chính thức chưa cung cấp đủ nội dung chữ để hiển thị toàn văn.");
     }
 
-    const number = extractDocumentNumber(title, extracted.officialText, query);
+    const header = extracted.officialText.slice(0, 2_000);
+    const labeledNumber = header.match(/(?:^|\n)\s*Số\s*:\s*([^\n]{1,100})/iu)?.[1];
+    const number = extractExactLegalNumber(labeledNumber ?? header);
+    if (!number || (expectedNumber && legalIdentifier(number) !== legalIdentifier(expectedNumber)) ||
+        looksLikeGovernmentPortalShell(extracted.officialText) ||
+        !hasUsableLegalDocumentText(extracted.officialText, number)) {
+      throw new Error("Chưa xác minh được số hiệu trong toàn văn chính thức.");
+    }
     const provisions = parseLegalHierarchy(extracted.officialText).map((provision, index) => ({
       id: `${slugifyDocument(number)}-${index}`,
       type: provision.provisionType,
@@ -194,7 +189,7 @@ const cachedDocumentFromSource = unstable_cache(
       order_index: provision.orderIndex,
     }));
     const issuedDate = inferIssuedDate(extracted.officialText);
-    const effectiveDate = inferEffectiveDate(extracted.officialText);
+    const effectiveDate = parseOfficialDate(expectedEffectiveDate ?? "") ?? inferEffectiveDateFromLegalText(extracted.officialText, issuedDate);
 
     return {
       id: slugifyDocument(`${number}-${url}`),
@@ -215,15 +210,16 @@ const cachedDocumentFromSource = unstable_cache(
       provisions,
     };
   },
-  ["thue-ro-official-document-v5"],
+  ["thue-ro-official-document-v6"],
   { revalidate: DOCUMENT_REVALIDATE_SECONDS, tags: ["official-legal-documents"] },
 );
 
 function documentQuestionScore(query: string, document: DocumentDetail) {
   return (
     lexicalRelevance(query, `${document.number} ${document.title} ${document.official_text.slice(0, 25_000)}`) +
-    yearScore(document.issued_date) +
-    amendmentScore(document.title)
+    yearScore(document.issued_date) * 0.25 +
+    amendmentScore(document.title) * 0.2 +
+    (document.status_source_url ? 0.45 : 0)
   );
 }
 
@@ -237,8 +233,9 @@ function evidenceForQuestion(query: string, documents: DocumentDetail[]) {
           `${provision.identifier ?? ""} ${provision.heading ?? ""} ${provision.official_text}`,
         ),
       }))
+      .filter((entry) => entry.score >= 0.22)
       .sort((left, right) => right.score - left.score || left.provision.order_index - right.provision.order_index)
-      .slice(0, 10)
+      .slice(0, 8)
       .map(({ provision }) =>
         `${provision.identifier ?? "Nội dung"}${provision.heading ? ` — ${provision.heading}` : ""}\n${provision.official_text.slice(0, 5_000)}`,
       );
@@ -250,7 +247,7 @@ function evidenceForQuestion(query: string, documents: DocumentDetail[]) {
       status: document.status,
       excerpts: ranked,
     };
-  });
+  }).filter((document) => document.excerpts.length > 0);
 }
 
 function compactExcerpt(value: string, maxLength = 900) {
@@ -270,13 +267,11 @@ function extractiveAnswer(query: string, documents: DocumentDetail[]) {
         score:
           lexicalRelevance(
             query,
-            `${document.number} ${document.title} ${provision.identifier ?? ""} ${provision.heading ?? ""} ${provision.official_text}`,
-          ) +
-          yearScore(document.issued_date) +
-          amendmentScore(document.title),
+            `${provision.identifier ?? ""} ${provision.heading ?? ""} ${provision.official_text}`,
+          ),
       })),
     )
-    .filter((item) => item.provision.official_text.trim().length > 80)
+    .filter((item) => item.score >= 0.22 && item.provision.official_text.trim().length > 80)
     .sort((left, right) => right.score - left.score || left.provision.order_index - right.provision.order_index);
 
   const selected: typeof ranked = [];
@@ -301,22 +296,28 @@ function extractiveAnswer(query: string, documents: DocumentDetail[]) {
   ].join("\n\n");
 }
 
-export async function searchTaxLaw(query: string): Promise<TaxSearchResponse> {
-  const hint = extractSearchHint(query);
+export async function searchTaxLaw(query: string, userQuery = query, forceQuestion = false): Promise<TaxSearchResponse> {
+  const hint = extractSearchHint(userQuery);
+  if (forceQuestion) hint.asksQuestion = true;
   const retrievedAt = new Date().toISOString();
   const discovery = await discoverOfficialSources(query);
   const conflicts = discovery.groundingCrossCheck?.conflicts ?? [];
-  const rankedSources = [...discovery.sources].sort(
+  const exact = extractExactLegalNumber(userQuery);
+  const rankedSources = discovery.sources.filter((source) => {
+    const number = source.document_number || extractExactLegalNumber(source.title) || "";
+    return !knownInactiveLegalNumber(number) && !inactiveLegalStatus(source.status) &&
+      (!exact || hint.asksQuestion || !number || legalIdentifier(number) === legalIdentifier(exact));
+  }).sort(
     (left, right) => sourceScore(query, right) - sourceScore(query, left),
   );
 
   const shorthandCandidates =
-    hint.number && hint.type && !hint.year && !hint.asksQuestion
+    hint.number && hint.type && !hint.year && !exact && !hint.asksQuestion
       ? uniqueCandidates(
           rankedSources
             .filter((source) => exactSourceMatch(source, hint))
             .map(sourceCandidate),
-        ).slice(0, 10)
+        ).sort((left, right) => (right.issued_date ?? "").localeCompare(left.issued_date ?? "")).slice(0, 10)
       : [];
 
   if (shorthandCandidates.length > 1) {
@@ -335,53 +336,70 @@ export async function searchTaxLaw(query: string): Promise<TaxSearchResponse> {
   }
 
   const extracted: DocumentDetail[] = [];
+  const seen = new Set<string>();
+  const sourceLimit = hint.asksQuestion ? 8 : 6;
+  const maximumDocuments = hint.asksQuestion ? 4 : 1;
+  const limited = rankedSources.slice(0, sourceLimit);
   const extractionWarnings: string[] = [];
-  const sourceLimit = hint.asksQuestion ? 12 : 7;
-  for (const source of rankedSources.slice(0, sourceLimit)) {
-    try {
-      const document = await cachedDocumentFromSource(source.url, source.title, source.snippet, query);
-      const exactNumberMatches = !hint.number || exactSourceMatch(
-        { ...source, document_number: document.number, document_type: document.type },
-        hint,
-      );
-      if (exactNumberMatches || hint.asksQuestion) extracted.push(document);
-      if (extracted.length >= (hint.asksQuestion ? 4 : 1)) break;
-    } catch (error) {
-      extractionWarnings.push(error instanceof Error ? error.message : "Không đọc được một nguồn chính thức.");
+  for (let offset = 0; offset < limited.length; offset += 3) {
+    const group = await Promise.allSettled(limited.slice(offset, offset + 3).map(async (source) => {
+      const number = extractExactLegalNumber(source.document_number ?? source.title) ?? "";
+      const document = await cachedDocumentFromSource(source.url, source.title, number, source.effective_date ?? null);
+      if (!hint.asksQuestion && hint.number && !exactSourceMatch({ ...source, document_number: document.number, document_type: document.type }, hint)) return null;
+      return checkDocumentEffectivity(document, source.official_page_url);
+    }));
+    for (const entry of group) {
+      if (entry.status === "rejected") {
+        extractionWarnings.push("Một số nguồn chính thức chưa cung cấp toàn văn dạng chữ đã xác minh.");
+        continue;
+      }
+      const document = entry.value;
+      if (!document || inactiveLegalStatus(document.status)) continue;
+      const key = legalIdentifier(document.number);
+      if (seen.has(key)) continue;
+      seen.add(key);
+      extracted.push(document);
     }
+    if (extracted.length >= maximumDocuments) break;
   }
 
+  const selection = hint.asksQuestion ? currentLawDocuments(userQuery, extracted) : null;
+  const eligible = selection?.eligible ?? extracted;
   if (hint.asksQuestion) {
-    extracted.sort((left, right) => documentQuestionScore(query, right) - documentQuestionScore(query, left));
+    eligible.sort((left, right) => documentQuestionScore(userQuery, right) - documentQuestionScore(userQuery, left));
   }
 
-  const primary = extracted[0] ?? null;
+  const primary = eligible[0] ?? null;
   if (!primary) {
     const safety = searchDiscoverySafety(discovery.warnings, conflicts, false);
+    const candidates = hint.asksQuestion ? [] : uniqueCandidates(rankedSources
+      .filter((source) => !!source.document_number && (!hint.number || exactSourceMatch(source, hint)))
+      .map(sourceCandidate)).slice(0, 8);
     return {
       query_normalized: hint.normalized,
       query_kind: hint.asksQuestion ? "question" : "document",
-      direct_answer: safety.hasConflict
-        ? "Các phương pháp tìm nguồn đang trả metadata mâu thuẫn và hệ thống chưa mở được toàn văn chính thức để phân xử; chưa thể đưa ra kết luận pháp lý an toàn."
-        : "Đã tìm thấy nguồn tham khảo nhưng chưa thể trích xuất toàn văn dạng chữ từ nguồn chính thức.",
+      direct_answer: hint.asksQuestion
+        ? "Chưa tìm đủ căn cứ chính thức phù hợp với kỳ áp dụng để trả lời câu hỏi này."
+        : candidates.length ? "Đã tìm thấy nguồn công bố. Mở ngay bản gốc trong khi toàn văn trên trang được xử lý."
+        : "Chưa tìm thấy văn bản phù hợp trên các nguồn đang truy cập.",
       document: null,
-      candidates: shorthandCandidates,
-      warnings: Array.from(new Set([...extractionWarnings, ...safety.warnings])).slice(0, 5),
+      candidates,
+      warnings: Array.from(new Set([...safety.warnings, ...(selection?.warnings ?? []), ...extractionWarnings])).slice(0, 5),
       confidence: applySearchDiscoveryConfidence(0.35, safety),
       retrieved_at: retrievedAt,
     };
   }
 
   const resolvedSafety = searchDiscoverySafety(discovery.warnings, conflicts, true);
-  const warnings = Array.from(new Set([...extractionWarnings, ...resolvedSafety.warnings]));
+  const warnings = Array.from(new Set([...resolvedSafety.warnings, ...(selection?.warnings ?? [])]));
   let answer = `Đã tìm thấy ${primary.number}: ${primary.title}.`;
   let confidence = hint.number ? 0.9 : 0.78;
   if (hint.asksQuestion) {
     try {
-      answer = await answerFromOfficialEvidence(query, evidenceForQuestion(query, extracted));
+      answer = await answerFromOfficialEvidence(userQuery, evidenceForQuestion(userQuery, eligible.slice(0, maximumDocuments)));
       confidence = 0.86;
     } catch (error) {
-      answer = extractiveAnswer(query, extracted);
+      answer = extractiveAnswer(userQuery, eligible);
       confidence = 0.72;
       if (error instanceof GeminiUnavailableError) {
         warnings.push("Chế độ tổng hợp câu trả lời đang tạm giới hạn; phần trên là các căn cứ gần nhất được trích trực tiếp từ văn bản chính thức.");
@@ -390,7 +408,7 @@ export async function searchTaxLaw(query: string): Promise<TaxSearchResponse> {
   }
 
   const relatedCandidates = hint.asksQuestion
-    ? uniqueCandidates(extracted.slice(1).map(documentCandidate)).slice(0, 5)
+    ? uniqueCandidates(eligible.slice(1).map(documentCandidate)).slice(0, 5)
     : [];
 
   return {

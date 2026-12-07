@@ -224,16 +224,17 @@ async function extractDownloadedSource(
   };
 }
 
-export async function extractDurableLegalSource(sourceUrl: string): Promise<DurableExtractedSource> {
-  const source = await fetchDurableLegalBuffer(sourceUrl);
+export async function extractDurableLegalSource(sourceUrl: string, signal?: AbortSignal): Promise<DurableExtractedSource> {
+  const source = await fetchDurableLegalBuffer(sourceUrl, 0, signal);
   const mimeType = source.response.headers.get("content-type")?.split(";")[0]?.trim() || "";
   if (mimeType.includes("html")) {
     const html = source.buffer.toString("utf8");
     const candidates = attachmentCandidates(html, source.url);
     let lastError: Error | null = null;
     for (const candidate of candidates) {
+      signal?.throwIfAborted();
       try {
-        const attachment = await fetchDurableLegalBuffer(candidate);
+        const attachment = await fetchDurableLegalBuffer(candidate, 0, signal);
         const extracted = await extractDownloadedSource(attachment.url, attachment.response, attachment.buffer);
         extracted.metadata.landingPageUrl = source.url;
         return extracted;

@@ -150,7 +150,7 @@ async function expandOfficialPageOverrides(sources: DurableLegalSource[]) {
   for (const source of sources) {
     expanded.push(source);
     try {
-      const fetched = await fetchDurableLegalBuffer(source.sourceUrl);
+      const fetched = await fetchDurableLegalBuffer(source.sourceUrl, 0, AbortSignal.timeout(5_000));
       const mimeType = fetched.response.headers.get("content-type")?.toLocaleLowerCase("en") ?? "";
       if (!mimeType.includes("html") && !/\.html?$/iu.test(new URL(fetched.url).pathname)) continue;
       const html = fetched.buffer.toString("utf8");
@@ -267,9 +267,11 @@ async function loadRecentVerifiedExactDocument(number: string): Promise<Document
 async function loadFromDiscoveredSources(number: string) {
   const sources = await discoverExactOfficialSourcesSafe(number);
   const documents: DocumentDetail[] = [];
-  for (const source of sources.slice(0, 20)) {
+  const signal = AbortSignal.timeout(9_000);
+  for (const source of sources.slice(0, 8)) {
+    if (signal.aborted) break;
     try {
-      const extracted = await extractDurableLegalSource(source.sourceUrl);
+      const extracted = await extractDurableLegalSource(source.sourceUrl, AbortSignal.any([signal, AbortSignal.timeout(3_500)]));
       if (extracted.requiresOcr || looksLikeGovernmentPortalShell(extracted.officialText)) continue;
       const validation = validateDurableLegalText({
         expectedNumber: source.number,
@@ -289,18 +291,22 @@ async function loadFromDiscoveredSources(number: string) {
 }
 
 async function loadSafeUncached(number: string) {
-  const [durable, recent, primary, policyArticle, discovered] = await Promise.all([
+  const [durable, recent] = await Promise.all([
     loadAcceptedDurableDocument(number).catch(() => null),
     loadRecentVerifiedExactDocument(number).catch(() => null),
+  ]);
+  const stored = durable ?? recent;
+  if (stored) return mergeOfficialDocumentMetadata(stored, [durable, recent].filter((entry): entry is DocumentDetail => entry !== null));
+
+  const [primary, policyArticle] = await Promise.all([
     loadExactOfficialDocument(number).catch(() => null),
     loadPolicyFullTextDocument(number).catch(() => null),
-    loadFromDiscoveredSources(number).catch(() => null),
   ]);
-  const candidates = [durable, recent, primary, policyArticle, discovered]
+  const candidates = [primary, policyArticle]
     .filter((value): value is DocumentDetail => value !== null)
     .filter(isCompleteExactDocument)
     .sort((left, right) => documentCompletenessScore(right) - documentCompletenessScore(left));
-  const content = candidates[0] ?? null;
+  const content = candidates[0] ?? await loadFromDiscoveredSources(number).catch(() => null);
   if (!content) return null;
   const merged = mergeOfficialDocumentMetadata(content, candidates);
   return enrichDocumentWithOfficialMetadata(merged);
@@ -308,7 +314,7 @@ async function loadSafeUncached(number: string) {
 
 const loadSafeCached = unstable_cache(
   loadSafeUncached,
-  ["thue-ro-exact-official-document-safe-v12"],
+  ["thue-ro-exact-official-document-safe-v13"],
   { revalidate: CACHE_SECONDS, tags: ["official-legal-documents"] },
 );
 

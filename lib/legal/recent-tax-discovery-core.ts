@@ -69,8 +69,8 @@ export function durableSourceFromDiscovery(number: string, source: OnlineLegalSo
     type: inferType(source, number),
     issuer: source.issuer || (/TT-BTC$/iu.test(number) ? "Bộ Tài chính" : /NĐ-CP$/iu.test(number) ? "Chính phủ" : ""),
     issuedDate: source.issued_date ?? null,
-    effectiveDate: null,
-    officialPageUrl: source.url,
+    effectiveDate: source.effective_date ?? null,
+    officialPageUrl: source.official_page_url ?? source.url,
     sourceUrl: officialPreferred?.url ?? source.url,
     sourceLabel: officialPreferred
       ? `${officialPreferred.label}; thuộc tính văn bản đối chiếu từ ${source.source_label}`

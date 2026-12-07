@@ -1,3 +1,7 @@
+import { checkCandidateEffectivity, checkDocumentEffectivity } from "./official-effectivity-fetch.ts";
+import { inactiveLegalStatus, knownInactiveLegalNumber, legalIdentifier } from "./legal-effectivity.ts";
+import { extractExactLegalNumber } from "./durable-document-lookup-core.ts";
+import { exactOfficialDocumentResponse } from "./exact-official-document-resolver.ts";
 import { answerQuestionFromAnchors } from "./anchored-question";
 import {
   blockedCurrentLawResponse,
@@ -178,7 +182,7 @@ async function recoverCurrentQuestionResult(
   if (decision.allowed) return result;
 
   try {
-    const retried = await searchTaxLaw(recoveryQuery(userQuery));
+    const retried = await searchTaxLaw(recoveryQuery(userQuery), userQuery, true);
     const replacement = retried.document;
     if (replacement && currentLawDecision(userQuery, replacement).allowed) {
       return {
@@ -222,15 +226,6 @@ async function guardCurrentLawUpdate(
 
     const candidate = relationCandidate(relation);
     const description = legalUpdateDescription(relation.kind);
-    if (relation.kind === "repeal") {
-      return updateUnavailableResponse(
-        userQuery,
-        result,
-        candidate,
-        `${candidate.number} có dấu hiệu ${description} ${document.number}.`,
-      );
-    }
-
     const opened = await searchTaxLaw(relation.documentNumber);
     const updatedDocument = opened.document;
     if (!updatedDocument || normalizeNumber(updatedDocument.number) !== normalizeNumber(relation.documentNumber)) {
@@ -263,9 +258,14 @@ async function guardCurrentLawUpdate(
       );
     }
 
+    if (relation.kind === "repeal") {
+      return updateUnavailableResponse(userQuery, result, candidate,
+        `${candidate.number} có dấu hiệu ${description} ${document.number}.`);
+    }
+
     const refreshed = await answerQuestionFromAnchors(
-      `${userQuery}\nĐã phát hiện ${updatedDocument.number} ${description} ${document.number}. Khi kết luận phải ưu tiên nội dung mới đang có hiệu lực và chỉ dùng văn bản cũ để đối chiếu lịch sử.`,
-      [updatedDocument, document],
+      `${userQuery}\nĐã phát hiện ${updatedDocument.number} ${description} ${document.number}. Khi kết luận phải ưu tiên nội dung mới đang có hiệu lực và cần nêu rõ nếu không đủ căn cứ để kết luận.`,
+      [updatedDocument],
     );
 
     return {
@@ -307,13 +307,28 @@ async function guardCurrentLawUpdate(
 export async function searchTaxLawRobust(
   query: string,
   untouchedUserQuery?: string,
+  forceQuestion = false,
 ): Promise<TaxSearchResponse> {
-  const hint = extractSearchHint(query);
   const userQuery = originalUserQuery(query, untouchedUserQuery);
-  const verified = verifiedExtraQuestionResponse(userQuery) ?? verifiedQuestionResponse(userQuery);
-  if (verified) return verified;
+  const hint = extractSearchHint(userQuery);
+  if (forceQuestion) hint.asksQuestion = true;
+  const exact = extractExactLegalNumber(userQuery);
+  const verified = hint.asksQuestion ? verifiedExtraQuestionResponse(userQuery) ?? verifiedQuestionResponse(userQuery) : null;
+  if (verified) {
+    const candidates = await Promise.all((verified.candidates ?? []).map(checkCandidateEffectivity));
+    if (!candidates.some((candidate) => inactiveLegalStatus(candidate.status))) return { ...verified, candidates };
+  }
+  if (!hint.asksQuestion && exact && knownInactiveLegalNumber(exact)) {
+    return {
+      query_normalized: hint.normalized, query_kind: "document", document: null, candidates: [], warnings: [],
+      direct_answer: `${exact} đã hết hiệu lực toàn bộ.`, confidence: 1, retrieved_at: new Date().toISOString(),
+    };
+  }
 
-  const durable = await durableDocumentResponse(userQuery);
+  const stored = await durableDocumentResponse(userQuery);
+  const durable = stored?.document && hint.asksQuestion
+    ? { ...stored, query_kind: "question" as const, document: await checkDocumentEffectivity(stored.document) }
+    : stored;
   if (durable) {
     if (hint.asksQuestion && durable.document) {
       const recovered = await recoverCurrentQuestionResult(userQuery, durable);
@@ -332,14 +347,23 @@ export async function searchTaxLawRobust(
       const current = await guardCurrentLawUpdate(userQuery, anchored);
       return ensureBinaryConclusion(userQuery, current);
     }
-    return durable;
+    if (!hint.asksQuestion) return durable;
   }
 
   if (hint.asksQuestion) {
-    const recovered = await recoverCurrentQuestionResult(userQuery, await searchTaxLaw(query));
+    const recovered = await recoverCurrentQuestionResult(userQuery, await searchTaxLaw(query, userQuery, true));
     const result = guardQuestionResult(userQuery, recovered);
     const current = await guardCurrentLawUpdate(userQuery, result);
     return ensureBinaryConclusion(userQuery, current);
+  }
+  if (exact) {
+    const result = await exactOfficialDocumentResponse(exact);
+    if (result) return result;
+    const fallback = await searchTaxLaw(userQuery);
+    if (fallback.document && legalIdentifier(fallback.document.number) === legalIdentifier(exact)) return fallback;
+    return noExactMatchResponse(userQuery, hint, {
+      ...fallback, candidates: fallback.candidates?.filter((candidate) => legalIdentifier(candidate.number) === legalIdentifier(exact)),
+    });
   }
   if (!hint.type) return searchTaxLaw(query);
 
@@ -347,7 +371,8 @@ export async function searchTaxLawRobust(
   let bestResultScore = -Infinity;
 
   for (const attempt of attemptQueries(query, hint)) {
-    const result = await searchTaxLaw(attempt);
+    const result = await searchTaxLaw(attempt).catch(() => null);
+    if (!result) continue;
 
     if (result.document && matchesHint(result.document.number, result.document.type, hint)) {
       const score =
@@ -369,10 +394,11 @@ export async function searchTaxLawRobust(
       if (score >= 8) return matchingResult;
     }
 
+    if (!hint.year && result.candidates && result.candidates.length > 1 && !result.document) return result;
     const rankedCandidate = bestCandidate(query, result, hint);
     if (rankedCandidate && rankedCandidate.score >= 4.2) {
-      const opened = await searchTaxLaw(rankedCandidate.candidate.number);
-      if (opened.document && matchesHint(opened.document.number, opened.document.type, hint)) {
+      const opened = await searchTaxLaw(rankedCandidate.candidate.number).catch(() => null);
+      if (opened?.document && matchesHint(opened.document.number, opened.document.type, hint)) {
         return { ...opened, query_normalized: hint.normalized };
       }
     }

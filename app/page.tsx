@@ -38,6 +38,8 @@ function statusLabel(status: EffectiveStatus) {
       return "Sắp hiệu lực";
     case "expired":
       return "Hết hiệu lực";
+    case "suspended":
+      return "Ngưng hiệu lực";
     case "repealed":
       return "Đã bị bãi bỏ";
     default:
@@ -288,13 +290,15 @@ export default function Home() {
     setSearchError("");
     setResult(null);
 
-    const cacheKey = `thue-ro-search-v2:${normalizeCacheKey(cleanValue)}`;
+    const cacheKey = `thue-ro-search-v3:${normalizeCacheKey(cleanValue)}`;
     let controller: AbortController | null = null;
     let timeoutId: number | null = null;
     let timedOut = false;
 
     try {
-      const cached = window.sessionStorage.getItem(cacheKey);
+      const cached = (() => {
+        try { return window.sessionStorage.getItem(cacheKey); } catch { return null; }
+      })();
       if (cached) {
         try {
           const payload = JSON.parse(cached) as TaxSearchResponse;
@@ -430,7 +434,10 @@ export default function Home() {
       ) : null}
 
       {result?.ingestion && !detail && !searching ? (
-        <IngestionLoadingPanel key={`${result.ingestion.number}:${result.retrieved_at}`} progress={result.ingestion} onReady={(number) => { void runSearch(number); }} />
+        <section id="search-result">
+          <IngestionLoadingPanel key={`${result.ingestion.number}:${result.retrieved_at}`} progress={result.ingestion} onReady={(number) => { void runSearch(number); }} />
+          {candidates[0] ? <a className="sourceLink candidateSource" href={candidates[0].action_url || candidates[0].source_url} target="_blank" rel="noreferrer">Mở bản công bố trong lúc tải ↗</a> : null}
+        </section>
       ) : null}
 
       {result && !(result.ingestion && !detail) ? (
@@ -439,7 +446,6 @@ export default function Home() {
             <article className="answerPanel">
               <p className="sectionLabel">Trả lời theo văn bản chính thức</p>
               <div className="directAnswer">{result.direct_answer}</div>
-              <div className="answerMeta"><span>Độ tin cậy {Math.round(result.confidence * 100)}%</span></div>
             </article>
           ) : null}
 
@@ -449,13 +455,16 @@ export default function Home() {
               <h2>{detail ? "Các văn bản khác có liên quan đến câu hỏi" : result.direct_answer}</h2>
               <div className="candidateList">
                 {candidates.map((candidate) => (
-                  <button className="candidateCard" type="button" key={candidate.id} onClick={() => chooseCandidate(candidate.number)}>
-                    <span className="candidateType">{candidate.type}</span>
-                    <strong>{candidate.number}</strong>
-                    <span className="candidateTitle">{candidate.title}</span>
-                    <span className="candidateMeta">{candidate.issuer} · {formatDate(candidate.issued_date)}</span>
-                    <span className="candidateAction">Mở toàn văn →</span>
-                  </button>
+                  <div className="candidateResult" key={candidate.id}>
+                    <button className="candidateCard" type="button" onClick={() => chooseCandidate(candidate.number)}>
+                      <span className="candidateType">{candidate.type}</span>
+                      <strong>{candidate.number}</strong>
+                      <span className="candidateTitle">{candidate.title}</span>
+                      <span className="candidateMeta">{candidate.issuer} · {formatDate(candidate.issued_date)}{candidate.status ? ` · ${statusLabel(candidate.status)}` : ""}</span>
+                      <span className="candidateAction">Mở toàn văn →</span>
+                    </button>
+                    <a className="sourceLink candidateSource" href={candidate.action_url || candidate.source_url} target="_blank" rel="noreferrer">Mở bản công bố ↗</a>
+                  </div>
                 ))}
               </div>
             </article>
@@ -467,7 +476,7 @@ export default function Home() {
                 <button className={`saveButton ${currentRecord?.bookmarked ? "saved" : ""}`} type="button" onClick={toggleBookmark}>
                   {currentRecord?.bookmarked ? "✓ Đã lưu" : "＋ Lưu"}
                 </button>
-                <div className="detailBadges"><span>{result.document.type}</span><span>{statusLabel(result.document.status)}</span></div>
+                <div className="detailBadges"><span>{result.document.type}</span><span>{result.document.status === "effective" && !result.document.status_source_url ? "Đã qua ngày có hiệu lực" : statusLabel(result.document.status)}</span></div>
                 <p className="documentKicker">{result.document.number}</p>
                 <h2>{result.document.title}</h2>
                 <dl className="facts">
@@ -478,6 +487,7 @@ export default function Home() {
                 <div className="headerActions">
                   <button className="listenButton" type="button" onClick={startOrResume} disabled={!readerItems.length}><span>▶</span>{currentRecord?.progress.provisionId ? "Nghe tiếp" : "Nghe từ đầu"}</button>
                   <a className="sourceLink" href={result.document.source_url} target="_blank" rel="noreferrer">Mở nguồn chính thức ↗</a>
+                  {result.document.status_source_url ? <a className="sourceLink" href={result.document.status_source_url} target="_blank" rel="noreferrer">Đối chiếu hiệu lực ↗</a> : null}
                 </div>
                 <DocumentVideoPanel documentNumber={result.document.number} />
               </header>
@@ -527,7 +537,8 @@ export default function Home() {
 
       {!result && !searching ? (
         <section className="homeHint">
-          <p>Có thể nhập số hiệu đầy đủ, số hiệu rút gọn như “Thông tư 89”, hoặc đặt câu hỏi nghiệp vụ thuế bằng ngôn ngữ tự nhiên.</p>
+          <p>Có thể nhập số hiệu đầy đủ, số hiệu rút gọn như “Thông tư 89”, hoặc đặt câu hỏi nghiệp vụ thuế.</p>
+          <button type="button" className="sourceLink" onClick={() => chooseCandidate("Văn bản thuế mới nhất")}>Văn bản thuế mới nhất →</button>
         </section>
       ) : null}
 
