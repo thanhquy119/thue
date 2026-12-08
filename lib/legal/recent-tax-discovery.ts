@@ -30,7 +30,7 @@ function taxRelevant(source: OnlineLegalSource) {
     .replace(/[\u0300-\u036f]/g, "")
     .replace(/đ/gi, "d")
     .toLocaleLowerCase("vi");
-  const issuerMatch = /tt-btc$/iu.test(number) || normalized.includes("bo tai chinh") || normalized.includes("chinh phu");
+  const issuerMatch = /(?:-btc|[-/]qh\d*)$/iu.test(number) || /\b(?:bo tai chinh|chinh phu|quoc hoi|cuc thue|hai quan)\b/u.test(normalized);
   const topicMatch = /\b(?:thue|hoa don|hai quan|mien thue|tem dien tu|quan ly rui ro)\b/u.test(normalized);
   return issuerMatch && topicMatch;
 }
@@ -64,7 +64,8 @@ export async function discoverBroadTaxDocuments() {
     });
   const byNumber = new Map<string, DurableLegalSource>();
   for (const document of latestDocuments) {
-    byNumber.set(normalizeDocumentNumber(document.number), document);
+    const key = normalizeDocumentNumber(document.number);
+    if (!byNumber.has(key) && document.issuedDate && document.issuedDate >= cutoff) byNumber.set(key, document);
   }
   const bestTopicalSource = new Map<string, OnlineLegalSource>();
   for (const source of sources) {

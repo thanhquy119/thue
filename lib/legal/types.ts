@@ -4,6 +4,7 @@ export type EffectiveStatus =
   | "partially_effective"
   | "expired"
   | "repealed"
+  | "suspended"
   | "unknown";
 
 export type SearchHint = {
@@ -26,12 +27,17 @@ export type OnlineLegalSource = {
   document_type?: string;
   issuer?: string;
   issued_date?: string | null;
+  effective_date?: string | null;
+  status?: EffectiveStatus;
+  status_source_url?: string;
+  official_page_url?: string;
 };
 
 export type ProvisionDetail = {
   id: string;
   type: "preamble" | "chapter" | "section" | "article" | "other";
   identifier: string | null;
+  presentation_kind?: "signature" | "appendix" | "form";
   article: string | null;
   heading: string | null;
   official_text: string;
@@ -47,6 +53,7 @@ export type DocumentDetail = {
   issued_date: string | null;
   effective_date: string | null;
   status: EffectiveStatus;
+  status_source_url?: string;
   source_url: string;
   source_label: string;
   last_verified_at: string;
@@ -66,11 +73,14 @@ export type SearchCandidate = {
   issued_date: string | null;
   source_url: string;
   source_label: string;
+  status?: EffectiveStatus;
+  status_source_url?: string;
   action_url?: string | null;
   action_label?: string | null;
 };
 
 export type TaxSearchResponse = {
+  official_lookup_url?: string;
   ingestion?: {
     number: string;
     status: "processing" | "needs_review" | "failed";

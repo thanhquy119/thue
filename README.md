@@ -4,9 +4,10 @@ Thuế Rõ ưu tiên hiển thị nguyên văn từ nguồn chính thức và kh
 
 ## Luồng ứng dụng
 
-- Trang đầu chỉ có ô tra cứu, không tải toàn bộ kho văn bản khi mở trang.
+- Tra cứu theo số hiệu, trích yếu hoặc câu hỏi. Nút **Văn bản thuế mới nhất** lấy kết quả từ Công báo và hệ thống văn bản Chính phủ theo ngày ban hành.
 - Gemini Google Search Grounding chỉ dùng để tìm và đối chiếu nguồn chính thức.
-- Kết quả tra số hiệu hiển thị một văn bản chính hoặc hồ sơ nguồn khi toàn văn chưa đạt yêu cầu.
+- Tra đúng số hiệu giữ nguyên hậu tố cơ quan ban hành. Khi toàn văn đang xử lý, người dùng có thể mở trực tiếp bản công bố.
+- Tình trạng hiệu lực được đối chiếu với thuộc tính của nguồn chính thức và Cơ sở dữ liệu quốc gia về văn bản pháp luật. Kết quả loại văn bản đã xác định hết hiệu lực toàn bộ, bị bãi bỏ hoặc đang ngưng thi hành. Phạm vi phụ thuộc dữ liệu mà từng nguồn công bố.
 - Câu hỏi nghiệp vụ trả lời ngắn trước, sau đó gắn với văn bản chính liên quan.
 - Chỉ dùng `official_text`; không tạo một bản diễn giải rồi gọi đó là nguyên văn.
 - Bookmark và tiến độ nghe được lưu trong IndexedDB trên thiết bị.
@@ -40,7 +41,7 @@ Cron phát hiện văn bản mới
 
 ### Cron
 
-`vercel.json` chạy discovery hằng ngày lúc `01:17 UTC`, tương đương `08:17` tại Việt Nam.
+Cron Vercel đang tạm dừng để giới hạn mức sử dụng. Nút **Văn bản thuế mới nhất** vẫn tra cứu nguồn khi người dùng mở danh sách.
 
 Cron chỉ khởi động Workflow. Nó không OCR toàn bộ tài liệu trong request Cron và sẽ trả lỗi an toàn nếu chưa kết nối Vercel Blob.
 
@@ -128,7 +129,7 @@ Live question matrix kiểm tra:
 - Điều phối/retry: Vercel Workflow.
 - Toàn văn cũ chưa chuyển sang pipeline vẫn có thể dùng Next.js Data Cache.
 - Câu hỏi người dùng không được cache công khai.
-- Trình duyệt giữ kết quả cùng phiên trong `sessionStorage`; bookmark và tiến độ nghe dùng IndexedDB.
+- Trình duyệt giữ kết quả có toàn văn tối đa 90 giây trong `sessionStorage`. Bookmark và tiến độ nghe dùng IndexedDB.
 - Không ghi file vào filesystem tạm của Vercel Function.
 
 ## Giới hạn an toàn

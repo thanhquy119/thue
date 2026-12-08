@@ -1,3 +1,4 @@
+import { extractExactLegalNumber } from "./durable-document-lookup-core.ts";
 import { extractSearchHint, normalizeLegalQuery } from "./query.ts";
 
 export type RecentDocumentDownload = {
@@ -168,9 +169,8 @@ export function preferredRecentDocumentDownload(number: string) {
 }
 
 export function findRecentDocumentForQuery(query: string) {
-  const normalized = normalize(query);
-  const exact = DOCUMENTS.find((document) => normalized.includes(normalize(document.number)));
-  if (exact) return exact;
+  const exact = extractExactLegalNumber(query);
+  if (exact) return findRecentDocumentByNumber(exact);
 
   const hint = extractSearchHint(query);
   const normalizedQuery = normalizeLegalQuery(query);

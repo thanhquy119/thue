@@ -1,3 +1,5 @@
+import { legalIdentifier } from "./legal-effectivity.ts";
+import { extractExactLegalNumber } from "./durable-document-lookup-core.ts";
 import { createHash } from "node:crypto";
 import type { DurableLegalSource } from "./durable-ingestion-types.ts";
 import {
@@ -7,8 +9,10 @@ import {
 
 const LATEST_GOVERNMENT_DOCUMENTS_URL =
   "https://vanban.chinhphu.vn/he-thong-van-ban?classid=1&mode=1&orggroupid=2";
-const DOCUMENT_NUMBER =
-  /\b\d{1,4}(?:\.\d+)?\s*\/\s*20\d{2}\s*\/\s*(?:NĐ-CP|ND-CP|TT-BTC|NQ-CP|QĐ-TTg|QH\d*|UBTVQH\d*)\b/iu;
+const LATEST_GAZETTE_URLS = [
+  "https://congbao.chinhphu.vn/van-ban-dang-cong-bao.htm",
+  "https://congbao.chinhphu.vn/van-ban-dang-cong-bao/bo-tai-chinh-c10.htm",
+];
 const TAX_TOPIC =
   /(?:thuế|hóa đơn|lệ phí|phí|hải quan|quản lý thuế|đăng ký thuế|mã số thuế|giao dịch liên kết|chống rửa tiền|trao đổi thông tin theo yêu cầu về thuế)/iu;
 
@@ -44,21 +48,46 @@ function inferFirstDate(value: string) {
   return match ? parseOfficialDate(match[0]) : null;
 }
 
-function inferType(number: string) {
-  if (/\/NĐ-CP$/iu.test(number)) return "Nghị định";
-  if (/\/TT-BTC$/iu.test(number)) return "Thông tư";
-  if (/\/NQ-CP$/iu.test(number)) return "Nghị quyết";
-  if (/\/QĐ-TTg$/iu.test(number)) return "Quyết định";
+export function governmentNumberType(number: string, fallback?: string) {
+  if (/\/N[ĐD]-CP$/iu.test(number)) return "Nghị định";
+  if (/\/TT-/iu.test(number)) return "Thông tư";
+  if (/\/NQ-/iu.test(number)) return "Nghị quyết";
+  if (/\/Q[ĐD]-/iu.test(number)) return "Quyết định";
+  if (/\/VBHN-/iu.test(number)) return "Văn bản hợp nhất";
+  if (fallback) return fallback;
+  if (/\/(?:CV-|CT|TCT)/iu.test(number)) return "Công văn";
   if (/\/(?:QH\d*|UBTVQH\d*)$/iu.test(number)) return "Luật";
   return "Văn bản pháp luật";
 }
 
-function inferIssuer(number: string) {
-  if (/\/TT-BTC$/iu.test(number)) return "Bộ Tài chính";
-  if (/\/(?:NĐ-CP|NQ-CP)$/iu.test(number)) return "Chính phủ";
-  if (/\/QĐ-TTg$/iu.test(number)) return "Thủ tướng Chính phủ";
-  if (/\/(?:QH\d*|UBTVQH\d*)$/iu.test(number)) return "Quốc hội";
+export function governmentNumberIssuer(number: string) {
+  if (/\/(?:TT|QĐ|CV)-BTC$/iu.test(number)) return "Bộ Tài chính";
+  if (/\/(?:N[ĐD]-CP|NQ-CP)$/iu.test(number)) return "Chính phủ";
+  if (/\/Q[ĐD]-TTg$/iu.test(number)) return "Thủ tướng Chính phủ";
+  if (/\/VBHN-VPQH$/iu.test(number)) return "Văn phòng Quốc hội";
+  if (/\/(?:NQ-)?UBTVQH\d*$/iu.test(number)) return "Ủy ban Thường vụ Quốc hội";
+  if (/\/(?:NQ-)?QH\d*$/iu.test(number)) return "Quốc hội";
   return "";
+}
+
+export function governmentResultRow(html: string, position: number) {
+  const rowStart = html.lastIndexOf("<tr", position);
+  const rowEnd = html.indexOf("</tr>", position);
+  const divStart = html.lastIndexOf("<div", position);
+  const divEnd = html.indexOf("</div>", position);
+  const [start, end] = rowStart >= 0 && rowEnd > position && html.lastIndexOf("</tr>", position) < rowStart
+    ? [rowStart, rowEnd] : [divStart, divEnd];
+  if (start < 0 || end <= position || end - start > 12_000) return "";
+  const row = html.slice(start, end);
+  const references = new Set([...row.matchAll(/(?:docid|docId)=(\d+)/giu)].map((match) => match[1]));
+  return references.size === 1 ? stripTags(row) : "";
+}
+
+export function governmentResultTitle(row: string, anchor: string, number: string) {
+  const summary = row.replace(number, "").replace(/^\s*(?:\d{1,2}[/.-]\d{1,2}[/.-]\d{4}\s*)?/u, "").trim();
+  const numericAnchor = anchor.replace(number, "").replace(/[\d/.-]+/gu, "").trim();
+  if (!numericAnchor && /\p{L}{3,}/u.test(summary)) return summary;
+  return anchor || `Văn bản số ${number}`;
 }
 
 export function parseLatestGovernmentTaxDocuments(
@@ -74,35 +103,28 @@ export function parseLatestGovernmentTaxDocuments(
     let officialPageUrl: string;
     try {
       officialPageUrl = new URL(decodeHtml(match[1]), baseUrl).toString();
-      if (!new URL(officialPageUrl).hostname.endsWith("chinhphu.vn")) continue;
+      if (new URL(officialPageUrl).origin !== "https://vanban.chinhphu.vn") continue;
     } catch {
       continue;
     }
 
-    const start = Math.max(0, (match.index ?? 0) - 500);
-    const end = Math.min(html.length, (match.index ?? 0) + match[0].length + 1_500);
-    const surrounding = stripTags(html.slice(start, end));
+    const position = match.index ?? 0;
+    const row = governmentResultRow(html, position);
     const anchor = stripTags(match[2]);
-    const combined = `${anchor} ${surrounding}`;
-    const number = combined.match(DOCUMENT_NUMBER)?.[0]?.replace(/\s+/gu, "") ?? "";
-    if (!number || seen.has(number.toLocaleLowerCase("vi")) || !TAX_TOPIC.test(combined)) continue;
+    const number = extractExactLegalNumber(anchor) ?? extractExactLegalNumber(row);
+    if (!number || seen.has(number) || !TAX_TOPIC.test(`${anchor} ${row}`)) continue;
 
-    seen.add(number.toLocaleLowerCase("vi"));
-    const type = inferType(number);
-    const officialMetadata = extractOfficialMetadataFromText(combined, number);
-    const title = officialMetadata.title ?? (anchor && !anchor.includes(number)
-      ? anchor
-      : surrounding
-          .replace(new RegExp(`^.*?${number.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}\\s*`, "iu"), "")
-          .split(/(?:Ngày ban hành|Ngày có hiệu lực|Ngày hiệu lực|Tài liệu đính kèm)/iu, 1)[0]
-          ?.trim() || `Văn bản số ${number}`);
+    seen.add(number);
+    const type = governmentNumberType(number);
+    const officialMetadata = extractOfficialMetadataFromText(row, number);
+    const title = officialMetadata.title || governmentResultTitle(row, anchor, number);
 
     documents.push({
       number,
       title,
       type,
-      issuer: inferIssuer(number),
-      issuedDate: officialMetadata.issuedDate ?? inferFirstDate(combined),
+      issuer: governmentNumberIssuer(number),
+      issuedDate: officialMetadata.issuedDate ?? inferFirstDate(row),
       effectiveDate: officialMetadata.effectiveDate,
       officialPageUrl,
       sourceUrl: officialPageUrl,
@@ -113,25 +135,62 @@ export function parseLatestGovernmentTaxDocuments(
   return documents.slice(0, 20);
 }
 
-export async function discoverLatestGovernmentTaxDocuments() {
-  const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), 15_000);
-  try {
-    const response = await fetch(LATEST_GOVERNMENT_DOCUMENTS_URL, {
-      cache: "no-store",
-      signal: controller.signal,
-      headers: {
-        "user-agent": "Thuế Rõ legal discovery/1.0",
-        "accept-language": "vi-VN,vi;q=0.9",
-      },
+export function parseLatestGazetteTaxDocuments(html: string, baseUrl: string, expectedNumber?: string): DurableLegalSource[] {
+  const matches = [...html.matchAll(/<a\b[^>]*href=["']([^"']*\/van-ban\/[^"']+\.htm)["'][^>]*>([\s\S]*?)<\/a>/giu)];
+  const documents: DurableLegalSource[] = [];
+  const seen = new Set<string>();
+  for (const [index, match] of matches.entries()) {
+    const title = stripTags(match[2]);
+    const number = extractExactLegalNumber(title);
+    if (!number || seen.has(number)) continue;
+    if (expectedNumber ? legalIdentifier(number) !== legalIdentifier(expectedNumber) : !TAX_TOPIC.test(title)) continue;
+    const url = URL.parse(decodeHtml(match[1]), baseUrl);
+    if (!url || url.origin !== "https://congbao.chinhphu.vn") continue;
+    const position = (match.index ?? 0) + match[0].length;
+    const fields = stripTags(html.slice(position, Math.min(matches[index + 1]?.index ?? html.length, position + 2_500)));
+    const attributes = extractOfficialMetadataFromText(fields, number);
+    if (!attributes.issuedDate && !expectedNumber) continue;
+    seen.add(number);
+    documents.push({
+      number,
+      title,
+      type: governmentNumberType(number),
+      issuer: governmentNumberIssuer(number),
+      issuedDate: attributes.issuedDate,
+      effectiveDate: attributes.effectiveDate,
+      officialPageUrl: url.href,
+      sourceUrl: url.href,
+      sourceLabel: "Công báo điện tử Chính phủ",
     });
-    if (!response.ok) {
-      throw new Error(`Danh sách văn bản Chính phủ trả HTTP ${response.status}.`);
-    }
-    return parseLatestGovernmentTaxDocuments(await response.text());
-  } finally {
-    clearTimeout(timer);
   }
+  return documents;
+}
+
+async function latestPublicationHtml(url: string) {
+  const response = await fetch(url, {
+    cache: "no-store",
+    signal: AbortSignal.timeout(7_000),
+    headers: { "user-agent": "ThueRoLegalDiscovery/1.1", "accept-language": "vi-VN,vi;q=0.9" },
+  });
+  if (!response.ok) throw new Error(`Danh sách văn bản trả HTTP ${response.status}.`);
+  return response.text();
+}
+
+export async function discoverLatestGovernmentTaxDocuments() {
+  const settled = await Promise.allSettled([
+    latestPublicationHtml(LATEST_GOVERNMENT_DOCUMENTS_URL).then((html) => parseLatestGovernmentTaxDocuments(html)),
+    ...LATEST_GAZETTE_URLS.map(async (url) => parseLatestGazetteTaxDocuments(await latestPublicationHtml(url), url)),
+  ]);
+  return settled.flatMap((result) => result.status === "fulfilled" ? result.value : []);
+}
+
+export async function findExactGovernmentPublication(number: string) {
+  const results = await Promise.allSettled([
+    latestPublicationHtml(LATEST_GOVERNMENT_DOCUMENTS_URL).then((html) =>
+      parseLatestGovernmentTaxDocuments(html).filter((document) => legalIdentifier(document.number) === legalIdentifier(number))),
+    ...LATEST_GAZETTE_URLS.map(async (url) => parseLatestGazetteTaxDocuments(await latestPublicationHtml(url), url, number)),
+  ]);
+  return results.flatMap((result) => result.status === "fulfilled" ? result.value : []);
 }
 
 export function latestGovernmentDocumentFingerprint(documents: DurableLegalSource[]) {

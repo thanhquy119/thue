@@ -1,3 +1,5 @@
+import { extractExactLegalNumber } from "./durable-document-lookup-core.ts";
+import { vietnamLegalDate } from "./legal-effectivity.ts";
 import { normalizeLegalQuery } from "./query.ts";
 import type { DocumentDetail, EffectiveStatus, TaxSearchResponse } from "./types.ts";
 
@@ -6,7 +8,7 @@ export type LegalTimeIntent = "current" | "historical" | "future" | "relationshi
 export type CurrentLawDecision = {
   allowed: boolean;
   intent: LegalTimeIntent;
-  reason: "eligible" | "unknown" | "upcoming" | "expired" | "repealed";
+  reason: "eligible" | "unknown" | "upcoming" | "expired" | "repealed" | "suspended";
   warning: string | null;
 };
 
@@ -24,27 +26,28 @@ function userFacingQuery(query: string) {
   return query.split(INTERNAL_CONTEXT_MARKER)[0]?.trim() || query.trim();
 }
 
-function explicitYears(query: string) {
-  return normalizeLegalQuery(userFacingQuery(query)).match(/\b20\d{2}\b/gu) ?? [];
-}
-
 function temporalYears(normalized: string) {
   return [...normalized.matchAll(TEMPORAL_YEAR_PATTERN)]
     .map((match) => Number(match[1]))
     .filter(Number.isFinite);
 }
 
-export function legalTimeIntent(query: string, currentYear = new Date().getFullYear()): LegalTimeIntent {
+export function legalTimeIntent(query: string, currentYear = Number(vietnamLegalDate().slice(0, 4))): LegalTimeIntent {
   const normalized = normalizeLegalQuery(userFacingQuery(query));
-  if (RELATIONSHIP_PATTERN.test(normalized)) return "relationship";
-  if (HISTORICAL_PATTERN.test(normalized)) return "historical";
+  if (RELATIONSHIP_PATTERN.test(normalized) && (extractExactLegalNumber(userFacingQuery(query)) || /\bvan ban\b/u.test(normalized))) return "relationship";
 
   const scopedYears = temporalYears(normalized);
   if (scopedYears.some((year) => year < currentYear)) return "historical";
   if (scopedYears.some((year) => year > currentYear)) return "future";
 
-  const years = explicitYears(query).map(Number).filter(Number.isFinite);
-  if (FUTURE_PATTERN.test(normalized) || years.some((year) => year > currentYear)) return "future";
+  const date = normalized.match(/\b(\d{1,2})[/.-](\d{1,2})[/.-](20\d{2})\b/u);
+  if (date && /\b(?:ngay|thoi diem)\b/u.test(normalized)) {
+    const day = `${date[3]}-${date[2].padStart(2, "0")}-${date[1].padStart(2, "0")}`;
+    if (day < vietnamLegalDate()) return "historical";
+    if (day > vietnamLegalDate()) return "future";
+  }
+  if (!scopedYears.length && HISTORICAL_PATTERN.test(normalized)) return "historical";
+  if (!scopedYears.length && FUTURE_PATTERN.test(normalized)) return "future";
   return "current";
 }
 
@@ -56,6 +59,7 @@ function statusReason(status: EffectiveStatus): CurrentLawDecision["reason"] {
   if (status === "upcoming") return "upcoming";
   if (status === "expired") return "expired";
   if (status === "repealed") return "repealed";
+  if (status === "suspended") return "suspended";
   if (status === "unknown") return "unknown";
   return "eligible";
 }
@@ -73,6 +77,7 @@ function warningFor(document: DocumentDetail, reason: CurrentLawDecision["reason
   if (reason === "repealed") {
     return `${document.number} đã bị bãi bỏ và không được dùng làm căn cứ cho nghiệp vụ hiện hành.`;
   }
+  if (reason === "suspended") return `${document.number} đang ngưng hiệu lực thi hành.`;
   if (document.status === "partially_effective") {
     return `${document.number} chỉ còn hiệu lực một phần; phải đối chiếu đúng Điều/Khoản còn hiệu lực.`;
   }
@@ -84,7 +89,11 @@ export function currentLawDecision(query: string, document: DocumentDetail): Cur
   const reason = statusReason(document.status);
 
   if (intent === "historical" || intent === "relationship") {
-    return { allowed: true, intent, reason, warning: warningFor(document, reason) };
+    const years = temporalYears(normalizeLegalQuery(userFacingQuery(query)));
+    const year = years.length ? Math.max(...years) : null;
+    const allowed = intent === "relationship" || (document.status !== "upcoming" &&
+      (!year || !document.effective_date || document.effective_date <= `${year}-12-31`));
+    return { allowed, intent, reason, warning: warningFor(document, reason) };
   }
 
   if (intent === "future") {

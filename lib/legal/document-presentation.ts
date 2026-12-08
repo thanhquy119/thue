@@ -1,18 +1,34 @@
+import { appendixHeading, formHeading, signatureStart } from "./reader-layout.ts";
 import { normalizeLegalDocumentText } from "./legal-text-normalization.ts";
 import type { DocumentDetail, ProvisionDetail } from "./types.ts";
 
 const ARTICLE_PATTERN = /^\s*Điều\s+(\d+[a-zA-Z]?)\s*[.:]?\s*([^\n]*)$/gimu;
 
-const SIGNATURE_BOUNDARIES = [
-  /(\.\s*\/\.\s*)(?=(?:(?:KT|TM|TL|TUQ)\.\s*)?(?:BỘ TRƯỞNG|THỦ TƯỚNG(?: CHÍNH PHỦ)?|CHỦ TỊCH|PHÓ CHỦ TỊCH|TỔNG CỤC TRƯỞNG|CỤC TRƯỞNG|TỔNG KIỂM TOÁN NHÀ NƯỚC|CHÁNH ÁN|VIỆN TRƯỞNG)\b)/imu,
-  /(^|\n)(?=(?:KT|TM|TL|TUQ)\.\s*(?:BỘ TRƯỞNG|THỦ TƯỚNG(?: CHÍNH PHỦ)?|CHỦ TỊCH|PHÓ CHỦ TỊCH|TỔNG CỤC TRƯỞNG|CỤC TRƯỞNG|TỔNG KIỂM TOÁN NHÀ NƯỚC|CHÁNH ÁN|VIỆN TRƯỞNG)\b)/imu,
-  /(^|\n)(?=Nơi\s+nhận\s*:)/imu,
-];
-
-const APPENDIX_BOUNDARIES = [
-  /(^|\n)(?=(?:PHỤ\s+LỤC|MẪU\s+SỐ|DANH\s+MỤC)\b)/imu,
-  /(\s+)(?=(?:PHỤ\s+LỤC|Phụ\s+lục)\s*\(\s*Kèm\s+theo\b)/imu,
-];
+function attachmentStarts(text: string, from: number) {
+  const starts: { index: number; length: number; identifier: string; rest: string; heading?: string; kind: "appendix" | "form" }[] = [];
+  let inTable = false;
+  for (const match of text.matchAll(/^.+$/gmu)) {
+    const line = match[0].trim();
+    if (line === "[/TABLE]") inTable = false;
+    if (line === "[TABLE]") inTable = true;
+    if (match.index < from || inTable) continue;
+    const appendix = appendixHeading(line);
+    const form = appendix ? null : formHeading(line, text.slice(match.index + match[0].length, match.index + match[0].length + 600));
+    const heading = appendix ?? form;
+    if (heading) {
+      const previous = starts.at(-1);
+      const precedingText = previous ? text.slice(previous.index + previous.length, match.index).trim() : "";
+      if (form && previous?.kind === "appendix" && !previous.rest && !precedingText) {
+        previous.kind = "form";
+        continue;
+      }
+      if (appendix?.identifier === "Phụ lục" && !appendix.rest && previous?.kind === "form"
+        && /^(?:\(\s*(?:Kèm theo|Ban hành kèm theo)[^)]*\))?$/iu.test(precedingText)) continue;
+      starts.push({ index: match.index, length: match[0].length, kind: appendix ? "appendix" : "form", ...heading });
+    }
+  }
+  return starts;
+}
 
 function normalizeText(value: string) {
   return normalizeLegalDocumentText(value);
@@ -20,28 +36,6 @@ function normalizeText(value: string) {
 
 function matchesArticles(value: string) {
   return [...value.matchAll(new RegExp(ARTICLE_PATTERN.source, ARTICLE_PATTERN.flags))];
-}
-
-function boundaryIndex(value: string, patterns: RegExp[], minimum = 0) {
-  const sample = value.slice(minimum);
-  let earliest = -1;
-
-  for (const pattern of patterns) {
-    const match = sample.match(pattern);
-    if (!match || match.index == null) continue;
-    const index = minimum + match.index + (match[1]?.length ?? 0);
-    if (earliest < 0 || index < earliest) earliest = index;
-  }
-
-  return earliest;
-}
-
-function tailBoundary(value: string, minimum: number) {
-  const signature = boundaryIndex(value, SIGNATURE_BOUNDARIES, minimum);
-  const appendix = boundaryIndex(value, APPENDIX_BOUNDARIES, minimum);
-  if (signature < 0) return appendix;
-  if (appendix < 0) return signature;
-  return Math.min(signature, appendix);
 }
 
 function existingId(
@@ -59,15 +53,15 @@ function tailProvisions(document: DocumentDetail, tail: string, startOrder: numb
   const normalized = normalizeText(tail);
   if (!normalized) return [];
 
-  const appendixStart = boundaryIndex(normalized, APPENDIX_BOUNDARIES);
-  const signatureText = appendixStart > 0 ? normalizeText(normalized.slice(0, appendixStart)) : appendixStart === 0 ? "" : normalized;
-  const appendixText = appendixStart >= 0 ? normalizeText(normalized.slice(appendixStart)) : "";
+  const starts = attachmentStarts(normalized, 0);
+  const signatureText = normalizeText(normalized.slice(0, starts[0]?.index ?? normalized.length));
   const provisions: ProvisionDetail[] = [];
 
   if (signatureText) {
     provisions.push({
       id: existingId(document, "other", "Phần ký và nơi nhận", "signature"),
       type: "other",
+      presentation_kind: "signature",
       identifier: "Phần ký và nơi nhận",
       article: null,
       heading: null,
@@ -76,15 +70,22 @@ function tailProvisions(document: DocumentDetail, tail: string, startOrder: numb
     });
   }
 
-  if (appendixText) {
+  const ids = new Set<string>();
+  for (const [index, entry] of starts.entries()) {
+    const start = entry.index + entry.length;
+    const end = starts[index + 1]?.index ?? normalized.length;
+    const preferredId = existingId(document, "other", entry.identifier, `${entry.kind}-${index + 1}`);
+    const id = ids.has(preferredId) ? `${preferredId}-${index + 1}` : preferredId;
+    ids.add(id);
     provisions.push({
-      id: existingId(document, "other", "Phụ lục", "appendix"),
+      id,
       type: "other",
-      identifier: "Phụ lục",
+      presentation_kind: entry.kind,
+      identifier: entry.identifier,
       article: null,
-      heading: null,
-      official_text: appendixText,
-      order_index: startOrder + 100,
+      heading: entry.heading ?? null,
+      official_text: normalizeText([entry.rest, normalized.slice(start, end)].filter(Boolean).join("\n")),
+      order_index: startOrder + (index + 1) * 100,
     });
   }
 
@@ -108,14 +109,34 @@ function headingFromFirstBodyLine(body: string) {
 export function rebuildPresentationProvisions(document: DocumentDetail): ProvisionDetail[] {
   const text = normalizeText(document.official_text);
   const initialArticles = matchesArticles(text);
-  if (!text || !initialArticles.length) return document.provisions;
+  if (!text) return document.provisions;
 
-  const firstArticleStart = initialArticles[0].index ?? 0;
-  const splitAt = tailBoundary(text, firstArticleStart);
+  // An attachment can have its own Điều headings. Locate the first attachment
+  // independently, then look for the document's signature only before it.
+  const attachment = attachmentStarts(text, 0)[0]?.index;
+  const initialArticleStart = initialArticles[0]?.index ?? 0;
+  const firstArticleStart = initialArticleStart < (attachment ?? Infinity) ? initialArticleStart : 0;
+  const sample = text.slice(firstArticleStart, attachment);
+  const signature = signatureStart(sample);
+  const boundaries = [signature >= 0 ? firstArticleStart + signature : undefined, attachment]
+    .filter((index): index is number => index != null);
+  const splitAt = boundaries.length ? Math.min(...boundaries) : -1;
   const mainText = splitAt >= 0 ? normalizeText(text.slice(0, splitAt)) : text;
   const tail = splitAt >= 0 ? text.slice(splitAt) : "";
   const articles = matchesArticles(mainText);
-  if (!articles.length) return document.provisions;
+  if (!articles.length) {
+    if (splitAt < 0) return document.provisions;
+    const main = mainText ? [{
+      id: document.provisions[0]?.id ?? `${document.id}-display-content`,
+      type: "other" as const,
+      identifier: "Nội dung",
+      article: null,
+      heading: null,
+      official_text: mainText,
+      order_index: 0,
+    }] : [];
+    return [...main, ...tailProvisions(document, tail, 100)];
+  }
 
   const provisions: ProvisionDetail[] = [];
   const preamble = normalizeText(mainText.slice(0, articles[0].index ?? 0));

@@ -1,3 +1,4 @@
+import { extractExactLegalNumber } from "./durable-document-lookup-core.ts";
 import { unstable_cache } from "next/cache";
 import { discoverOfficialSources } from "./discovery.ts";
 import { hasUsableLegalDocumentText, looksLikeGovernmentPortalShell } from "./document-quality.ts";
@@ -41,6 +42,12 @@ type ExactOfficialPageOverride = {
 };
 
 const EXACT_OFFICIAL_PAGE_OVERRIDES = new Map<string, ExactOfficialPageOverride>([
+  [normalizeDocumentNumber("2551/QĐ-BTC"), {
+    title: "Quyết định số 2551/QĐ-BTC đính chính Thông tư số 89/2026/TT-BTC về quản lý thuế",
+    url: "https://congbao.chinhphu.vn/van-ban/quyet-dinh-so-2551-qd-btc-470485.htm",
+    issuedDate: "2026-09-15",
+    effectiveDate: "2026-09-15",
+  }],
   [normalizeDocumentNumber("253/2026/NĐ-CP"), {
     title: "Nghị định số 253/2026/NĐ-CP quy định chi tiết một số điều và biện pháp để tổ chức, hướng dẫn thi hành Luật Thuế thu nhập cá nhân",
     url: "https://congbao.chinhphu.vn/van-ban/nghi-dinh-so-253-2026-nd-cp-469959.htm",
@@ -107,7 +114,9 @@ function exactLegacySources(number: string, sources: OnlineLegalSource[]) {
   return sources
     .filter((source) =>
       Boolean(source.url) &&
-      containsExactNumber(`${source.document_number ?? ""} ${source.title} ${source.snippet} ${source.url}`, number),
+      (source.document_number
+        ? normalizeDocumentNumber(source.document_number) === normalizeDocumentNumber(number)
+        : containsExactNumber(`${source.title} ${source.url}`, number)),
     )
     .map((source) => durableSourceFromDiscovery(number, source));
 }
@@ -122,7 +131,7 @@ function inferType(number: string) {
 }
 
 function inferIssuer(number: string) {
-  if (/TT-BTC$/iu.test(number)) return "Bộ Tài chính";
+  if (/(?:TT|QĐ)-BTC$/iu.test(number)) return "Bộ Tài chính";
   if (/NĐ-CP$/iu.test(number) || /NQ-CP$/iu.test(number)) return "Chính phủ";
   if (/QĐ-TTg$/iu.test(number)) return "Thủ tướng Chính phủ";
   if (/\/(?:QH|UBTVQH)\d*$/iu.test(number)) return "Quốc hội";
@@ -150,7 +159,7 @@ async function expandOfficialPageOverrides(sources: DurableLegalSource[]) {
   for (const source of sources) {
     expanded.push(source);
     try {
-      const fetched = await fetchDurableLegalBuffer(source.sourceUrl);
+      const fetched = await fetchDurableLegalBuffer(source.sourceUrl, 0, AbortSignal.timeout(5_000));
       const mimeType = fetched.response.headers.get("content-type")?.toLocaleLowerCase("en") ?? "";
       if (!mimeType.includes("html") && !/\.html?$/iu.test(new URL(fetched.url).pathname)) continue;
       const html = fetched.buffer.toString("utf8");
@@ -267,10 +276,15 @@ async function loadRecentVerifiedExactDocument(number: string): Promise<Document
 async function loadFromDiscoveredSources(number: string) {
   const sources = await discoverExactOfficialSourcesSafe(number);
   const documents: DocumentDetail[] = [];
-  for (const source of sources.slice(0, 20)) {
+  const signal = AbortSignal.timeout(9_000);
+  for (const source of sources.slice(0, 8)) {
+    if (signal.aborted) break;
     try {
-      const extracted = await extractDurableLegalSource(source.sourceUrl);
+      const extracted = await extractDurableLegalSource(source.sourceUrl, AbortSignal.any([signal, AbortSignal.timeout(3_500)]));
       if (extracted.requiresOcr || looksLikeGovernmentPortalShell(extracted.officialText)) continue;
+      const identifier = extracted.officialText.slice(0, 2_000).match(/(?:^|\n)\s*Số\s*:\s*([^\n]{1,100})/iu)?.[1];
+      const ownNumber = identifier ? extractExactLegalNumber(identifier) : null;
+      if (ownNumber && normalizeDocumentNumber(ownNumber) !== normalizeDocumentNumber(number)) continue;
       const validation = validateDurableLegalText({
         expectedNumber: source.number,
         issuedDate: source.issuedDate,
@@ -289,26 +303,36 @@ async function loadFromDiscoveredSources(number: string) {
 }
 
 async function loadSafeUncached(number: string) {
-  const [durable, recent, primary, policyArticle, discovered] = await Promise.all([
+  const [durable, recent] = await Promise.all([
     loadAcceptedDurableDocument(number).catch(() => null),
     loadRecentVerifiedExactDocument(number).catch(() => null),
+  ]);
+  const stored = durable ?? recent;
+  if (stored) return mergeOfficialDocumentMetadata(stored, [durable, recent].filter((entry): entry is DocumentDetail => entry !== null));
+
+  const [primary, policyArticle] = await Promise.all([
     loadExactOfficialDocument(number).catch(() => null),
     loadPolicyFullTextDocument(number).catch(() => null),
-    loadFromDiscoveredSources(number).catch(() => null),
   ]);
-  const candidates = [durable, recent, primary, policyArticle, discovered]
+  const candidates = [primary, policyArticle]
     .filter((value): value is DocumentDetail => value !== null)
     .filter(isCompleteExactDocument)
     .sort((left, right) => documentCompletenessScore(right) - documentCompletenessScore(left));
-  const content = candidates[0] ?? null;
+  const content = candidates[0] ?? await loadFromDiscoveredSources(number).catch(() => null);
   if (!content) return null;
   const merged = mergeOfficialDocumentMetadata(content, candidates);
   return enrichDocumentWithOfficialMetadata(merged);
 }
 
+class ExactDocumentUnavailable extends Error {}
+
 const loadSafeCached = unstable_cache(
-  loadSafeUncached,
-  ["thue-ro-exact-official-document-safe-v12"],
+  async (number: string) => {
+    const document = await loadSafeUncached(number);
+    if (!document) throw new ExactDocumentUnavailable();
+    return document;
+  },
+  ["thue-ro-exact-official-document-safe-v14"],
   { revalidate: CACHE_SECONDS, tags: ["official-legal-documents"] },
 );
 
@@ -321,6 +345,7 @@ export async function loadExactOfficialDocumentSafe(number: string) {
   try {
     return await loadSafeCached(normalized);
   } catch (error) {
+    if (error instanceof ExactDocumentUnavailable) return null;
     if (!incrementalCacheUnavailable(error)) throw error;
     return loadSafeUncached(normalized);
   }
@@ -351,5 +376,20 @@ export async function exactOfficialDocumentResponseSafe(query: string): Promise<
       `${number}: nguồn chính thức là bản scan; bài giới thiệu HTML không được dùng thay cho toàn văn.`,
     ]);
   }
-  return exactOfficialDocumentResponse(query);
+  const found = await exactOfficialDocumentResponse(query);
+  if (found) return found;
+  const officialPage = officialPageOverrides(number)[0];
+  if (!officialPage) return null;
+  return {
+    query_normalized: normalizeDocumentNumber(number),
+    query_kind: "document",
+    direct_answer: `Đã xác định ${number}. Em có thể đọc bản công bố chính thức từ liên kết bên dưới.`,
+    document: null,
+    candidates: [{
+      id: number, number, title: officialPage.title, type: officialPage.type, issuer: officialPage.issuer,
+      issued_date: officialPage.issuedDate, source_url: officialPage.officialPageUrl,
+      source_label: officialPage.sourceLabel, action_url: officialPage.officialPageUrl,
+    }],
+    warnings: [], confidence: 0.95, retrieved_at: new Date().toISOString(),
+  };
 }

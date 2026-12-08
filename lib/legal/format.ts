@@ -302,6 +302,6 @@ function splitStandardLegalBlocks(value: string): LegalBlock[] {
   return blocks;
 }
 
-export function splitLegalBlocks(value: string): LegalBlock[] {
-  return looksLikePreamble(value) ? splitPreambleBlocks(value) : splitStandardLegalBlocks(value);
+export function splitLegalBlocks(value: string, allowPreamble = true): LegalBlock[] {
+  return allowPreamble && looksLikePreamble(value) ? splitPreambleBlocks(value) : splitStandardLegalBlocks(value);
 }

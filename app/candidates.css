@@ -78,3 +78,19 @@
   .candidatePanel { padding: 28px 22px; }
   .candidateList { grid-template-columns: 1fr; }
 }
+
+.candidateResult {
+  min-width: 0;
+  display: grid;
+  align-content: start;
+  gap: 0.35rem;
+}
+
+.candidateResult .candidateCard {
+  width: 100%;
+}
+
+.candidateSource {
+  justify-self: start;
+  margin-inline-start: 0.5rem;
+}

@@ -63,7 +63,7 @@ async function loadOfficialMetadataUncached(number: string, sourceUrl: string) {
       cache: "no-store",
       signal: controller.signal,
       headers: {
-        "user-agent": "Thuế Rõ official metadata verifier/2.0",
+        "user-agent": "ThueRoOfficialMetadata/2.1",
         "accept-language": "vi-VN,vi;q=0.9",
       },
     });
@@ -80,7 +80,7 @@ async function loadOfficialMetadataUncached(number: string, sourceUrl: string) {
 
 const loadOfficialMetadataCached = unstable_cache(
   loadOfficialMetadataUncached,
-  ["thue-ro-official-document-metadata-v2"],
+  ["thue-ro-official-document-metadata-v3"],
   { revalidate: CACHE_SECONDS, tags: ["official-legal-metadata"] },
 );
 

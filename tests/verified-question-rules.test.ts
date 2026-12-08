@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { verifiedExtraQuestionResponse } from "../lib/legal/verified-question-rules-extra.ts";
 import { ensureBinaryConclusion, verifiedQuestionResponse } from "../lib/legal/verified-question-rules.ts";
+import { extractSearchHint } from "../lib/legal/query.ts";
 import type { TaxSearchResponse } from "../lib/legal/types.ts";
 
 function verified(query: string) {
@@ -9,6 +10,19 @@ function verified(query: string) {
   assert.ok(result, `Expected a verified answer for: ${query}`);
   return result;
 }
+
+test("indirect tax overview answers the unaccented and screenshot queries with the two relevant laws", () => {
+  for (const query of ["thuế gián thu là gì và quy định hiện nay như thế nào", "thue gian thu", "Thuế gián thu gồm những loại nào?"]) {
+    assert.equal(extractSearchHint(query).asksQuestion, true);
+    const result = verified(query);
+    assert.match(result.direct_answer, /^Thuế gián thu/u);
+    assert.match(result.direct_answer, /Thuế giá trị gia tăng/u);
+    assert.match(result.direct_answer, /Thuế tiêu thụ đặc biệt/u);
+    assert.deepEqual(result.candidates?.map((candidate) => candidate.number), ["114/VBHN-VPQH", "111/VBHN-VPQH"]);
+    assert.equal(result.document, null);
+  }
+  assert.equal(verifiedQuestionResponse("Thuế gián thu áp dụng với hàng nhập khẩu tháng 5/2026 thế nào?"), null);
+});
 
 test("broad 2026 registration questions return a current overview", () => {
   const result = verified("Quy định đăng ký thuế trong năm 2026 như thế nào?");

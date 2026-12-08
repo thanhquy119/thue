@@ -1,3 +1,5 @@
+import { reviewedPublicationSources } from "./reviewed-publications.ts";
+import { canonicalExactDocumentNumber } from "./exact-official-document-core.ts";
 import { unstable_cache } from "next/cache";
 import { resolveCurrentTaxDocumentNumber } from "./current-tax-document-alias.ts";
 import { hasUsableLegalDocumentText, looksLikeGovernmentPortalShell } from "./document-quality.ts";
@@ -233,7 +235,7 @@ async function loadUncachedRecentDocument(number: string): Promise<DocumentDetai
 
 const loadCachedRecentDocument = unstable_cache(
   loadUncachedRecentDocument,
-  ["thue-ro-recent-verified-documents-v6"],
+  ["thue-ro-recent-verified-documents-v7"],
   { revalidate: 24 * 60 * 60 },
 );
 
@@ -341,6 +343,7 @@ export async function recentVerifiedDocumentResponse(query: string): Promise<Tax
     }
   }
 
-  if (durable) return durable;
-  return exactOfficialDocumentResponseSafe(lookupQuery);
+  const number = canonicalExactDocumentNumber(lookupQuery);
+  if (durable && (!number || !reviewedPublicationSources(number).length)) return durable;
+  return (await exactOfficialDocumentResponseSafe(lookupQuery)) ?? durable;
 }

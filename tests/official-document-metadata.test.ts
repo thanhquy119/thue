@@ -142,7 +142,7 @@ test("natural exact-document lookups merge content and official metadata before 
   );
   assert.match(source, /mergeOfficialDocumentMetadata\(content, candidates\)/u);
   assert.match(source, /enrichDocumentWithOfficialMetadata\(merged\)/u);
-  assert.match(source, /thue-ro-exact-official-document-safe-v12/u);
+  assert.match(source, /thue-ro-exact-official-document-safe-v14/u);
 });
 
 test("does not overwrite a verified repealed status merely because an effective date exists", () => {

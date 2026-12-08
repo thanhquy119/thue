@@ -1,4 +1,5 @@
 import { prepareDocumentForPresentation } from "./document-presentation.ts";
+import { consolidationAuthentication } from "./legal-text-normalization.ts";
 import type { SearchCandidate, TaxSearchResponse } from "./types.ts";
 
 function normalize(value: string) {
@@ -33,7 +34,8 @@ export function hasUsableLegalDocumentText(value: string, expectedNumber?: strin
   const text = value.trim();
   if (text.length < 800 || looksLikeGovernmentPortalShell(text)) return false;
 
-  const normalized = normalize(text.slice(0, 20_000)).replace(/\s+/g, "");
+  const identityText = expectedNumber ? consolidationAuthentication(text, expectedNumber) : "";
+  const normalized = normalize(text.slice(0, 20_000) + "\n" + identityText).replace(/\s+/g, "");
   const expected = expectedNumber ? normalize(expectedNumber).replace(/\s+/g, "") : "";
   if (expected && !normalized.includes(expected)) return false;
 

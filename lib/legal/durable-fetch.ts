@@ -46,6 +46,7 @@ function officialCdnHost(value: string) {
 async function fetchOfficialCdnOnce(
   urlValue: string,
   redirects: number,
+  signal?: AbortSignal,
 ): Promise<{ response: Response; buffer: Buffer; url: string }> {
   return new Promise((resolve, reject) => {
     const maximum = maximumSourceBytes();
@@ -57,6 +58,7 @@ async function fetchOfficialCdnOnce(
           connection: "close",
         },
         rejectUnauthorized: false,
+        signal,
       },
       (incoming) => {
         const status = incoming.statusCode ?? 500;
@@ -67,7 +69,7 @@ async function fetchOfficialCdnOnce(
             reject(new Error("Nguồn chuyển hướng không hợp lệ."));
             return;
           }
-          fetchDurableLegalBuffer(new URL(location, urlValue).toString(), redirects + 1).then(resolve, reject);
+          fetchDurableLegalBuffer(new URL(location, urlValue).toString(), redirects + 1, signal).then(resolve, reject);
           return;
         }
         if (status < 200 || status >= 300) {
@@ -116,14 +118,16 @@ async function fetchOfficialCdnOnce(
 async function fetchOfficialCdn(
   urlValue: string,
   redirects: number,
+  signal?: AbortSignal,
 ): Promise<{ response: Response; buffer: Buffer; url: string }> {
   let lastError: unknown;
   for (let attempt = 1; attempt <= 2; attempt += 1) {
     try {
-      return await fetchOfficialCdnOnce(urlValue, redirects);
+      signal?.throwIfAborted();
+      return await fetchOfficialCdnOnce(urlValue, redirects, signal);
     } catch (error) {
       lastError = error;
-      if (attempt < 2) await sleep(800);
+      if (attempt < 2 && !signal?.aborted) await sleep(800);
     }
   }
   throw lastError;
@@ -132,6 +136,7 @@ async function fetchOfficialCdn(
 export async function fetchDurableLegalBuffer(
   urlValue: string,
   redirects = 0,
+  requestSignal?: AbortSignal,
 ): Promise<{ response: Response; buffer: Buffer; url: string }> {
   if (!isAllowedLegalSource(urlValue)) {
     throw new Error("URL không thuộc danh sách nguồn pháp luật được phép.");
@@ -140,18 +145,19 @@ export async function fetchDurableLegalBuffer(
 
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), 45_000);
+  const signal = requestSignal ? AbortSignal.any([requestSignal, controller.signal]) : controller.signal;
   try {
     let response: Response;
     try {
       response = await fetch(urlValue, {
         redirect: "manual",
-        signal: controller.signal,
+        signal,
         cache: "no-store",
         headers: COMMON_HEADERS,
       });
     } catch (error) {
       if (officialCdnHost(urlValue)) {
-        return fetchOfficialCdn(urlValue, redirects);
+        return fetchOfficialCdn(urlValue, redirects, requestSignal);
       }
       throw error;
     }
@@ -159,12 +165,12 @@ export async function fetchDurableLegalBuffer(
     if (response.status >= 300 && response.status < 400) {
       const location = response.headers.get("location");
       if (!location) throw new Error("Nguồn chuyển hướng không hợp lệ.");
-      return fetchDurableLegalBuffer(new URL(location, urlValue).toString(), redirects + 1);
+      return fetchDurableLegalBuffer(new URL(location, urlValue).toString(), redirects + 1, requestSignal);
     }
 
     if (!response.ok) {
       if (officialCdnHost(urlValue) && RETRYABLE_HTTP_STATUS.has(response.status)) {
-        return fetchOfficialCdn(urlValue, redirects);
+        return fetchOfficialCdn(urlValue, redirects, requestSignal);
       }
       throw new Error(`Nguồn trả lỗi ${response.status}.`);
     }

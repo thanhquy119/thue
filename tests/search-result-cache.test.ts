@@ -24,8 +24,11 @@ test("review and processing results must re-fetch rather than remain cached", ()
 
 test("published full text can still use the session cache", () => {
   const response = result();
-  // Only the official text field participates in the cache decision.
   const document = { official_text: "Toàn văn đã được kiểm tra." } as NonNullable<TaxSearchResponse["document"]>;
   assert.equal(canCacheSearchResult({ ...response, document }), true);
   assert.equal(canCacheSearchResult({ ...response, document: { ...document, official_text: "  " } }), false);
+  const retrieved_at = "2026-12-07T16:59:55.000Z";
+  assert.equal(canCacheSearchResult({ ...response, document, retrieved_at }, new Date("2026-12-07T17:00:00Z")), false);
+  assert.equal(canCacheSearchResult({ ...response, document, retrieved_at: "2026-12-07T16:00:00Z" }, new Date("2026-12-07T16:02:00Z")), false);
+  assert.equal(canCacheSearchResult({ ...response, document, query_kind: "question" }), false);
 });

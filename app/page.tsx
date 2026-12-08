@@ -6,7 +6,8 @@ import DocumentVideoPanel from "./document-video-panel";
 import IngestionLoadingPanel from "./ingestion-loading-panel";
 import type { EffectiveStatus, TaxSearchResponse } from "@/lib/legal/types";
 import { canCacheSearchResult } from "@/lib/legal/search-result-cache";
-import { splitLegalBlocks, type LegalBlock } from "@/lib/legal/format";
+import { buildLegalReaderBlocks, type ReaderBlock, type ReaderSection } from "@/lib/legal/reader-layout";
+import { splitOcrSpeechChunks } from "@/lib/legal/ocr-speech";
 
 type InstallPrompt = Event & {
   prompt: () => Promise<void>;
@@ -16,7 +17,8 @@ type InstallPrompt = Event & {
 type ReaderItem = {
   id: string;
   title: string;
-  blocks: LegalBlock[];
+  blocks: ReaderBlock[];
+  section: ReaderSection;
 };
 
 function formatDate(value: string | null) {
@@ -38,6 +40,8 @@ function statusLabel(status: EffectiveStatus) {
       return "Sắp hiệu lực";
     case "expired":
       return "Hết hiệu lực";
+    case "suspended":
+      return "Ngưng hiệu lực";
     case "repealed":
       return "Đã bị bãi bỏ";
     default:
@@ -147,18 +151,19 @@ export default function Home() {
     if (!detail) return [];
     const items = detail.provisions
       .map((provision) => {
-        const blocks = splitLegalBlocks(provision.official_text);
+        const section = provision.presentation_kind ?? "body";
+        const blocks = buildLegalReaderBlocks(provision.official_text, section);
         if (!blocks.length) return null;
         const title =
           [provision.identifier, provision.heading].filter(Boolean).join(" — ") ||
           (provision.type === "preamble" ? "Phần mở đầu" : "Nội dung văn bản");
-        return { id: provision.id, title, blocks };
+        return { id: provision.id, title, blocks, section };
       })
       .filter((item): item is ReaderItem => Boolean(item));
 
     if (items.length) return items;
-    const blocks = splitLegalBlocks(detail.official_text);
-    return blocks.length ? [{ id: `${detail.id}-full`, title: "Nội dung văn bản", blocks }] : [];
+    const blocks = buildLegalReaderBlocks(detail.official_text);
+    return blocks.length ? [{ id: `${detail.id}-full`, title: "Nội dung văn bản", blocks, section: "body" as const }] : [];
   }, [detail]);
 
   useEffect(() => {
@@ -207,37 +212,42 @@ export default function Home() {
         window.speechSynthesis.cancel();
       }
       const session = speechSessionRef.current;
-      const utterance = new SpeechSynthesisUtterance(block.text);
-      utterance.lang = "vi-VN";
-      utterance.rate = speed;
+      const chunks = block.kind === "table" || block.kind === "form-signature"
+        ? splitOcrSpeechChunks(block.text, 230)
+        : [block.text];
       const selectedVoice = voices.find((voice) => voice.voiceURI === voiceUri) ?? voices[0];
-      if (selectedVoice) utterance.voice = selectedVoice;
-      utterance.onstart = () => {
-        if (session !== speechSessionRef.current) return;
-        setAudioVisible(true);
-        setIsSpeaking(true);
-        setAudioPosition({ provisionIndex, blockIndex });
-        persistProgress(provisionIndex, blockIndex);
-        document.getElementById(`legal-block-${provisionIndex}-${blockIndex}`)?.scrollIntoView({
-          behavior: "smooth",
-          block: "center",
-        });
-      };
-      utterance.onend = () => {
-        if (session !== speechSessionRef.current) return;
+      const advance = () => {
         const nextBlock = blockIndex + 1;
-        if (nextBlock < item.blocks.length) {
-          speakAtRef.current(provisionIndex, nextBlock, false);
-        } else if (provisionIndex + 1 < items.length) {
-          speakAtRef.current(provisionIndex + 1, 0, false);
-        } else {
-          setIsSpeaking(false);
-        }
+        if (nextBlock < item.blocks.length) speakAtRef.current(provisionIndex, nextBlock, false);
+        else if (provisionIndex + 1 < items.length) speakAtRef.current(provisionIndex + 1, 0, false);
+        else setIsSpeaking(false);
       };
-      utterance.onerror = () => {
-        if (session === speechSessionRef.current) setIsSpeaking(false);
+      const play = (chunkIndex: number) => {
+        if (session !== speechSessionRef.current) return;
+        const text = chunks[chunkIndex];
+        if (!text) { advance(); return; }
+        const utterance = new SpeechSynthesisUtterance(text);
+        utterance.lang = "vi-VN";
+        utterance.rate = speed;
+        if (selectedVoice) utterance.voice = selectedVoice;
+        if (chunkIndex === 0) utterance.onstart = () => {
+          if (session !== speechSessionRef.current) return;
+          setAudioVisible(true);
+          setIsSpeaking(true);
+          setAudioPosition({ provisionIndex, blockIndex });
+          persistProgress(provisionIndex, blockIndex);
+          document.getElementById(`legal-block-${provisionIndex}-${blockIndex}`)?.scrollIntoView({
+            behavior: "smooth",
+            block: "center",
+          });
+        };
+        utterance.onend = () => play(chunkIndex + 1);
+        utterance.onerror = () => {
+          if (session === speechSessionRef.current) setIsSpeaking(false);
+        };
+        window.speechSynthesis.speak(utterance);
       };
-      window.speechSynthesis.speak(utterance);
+      play(0);
     },
     [persistProgress, speed, voiceUri, voices],
   );
@@ -288,13 +298,15 @@ export default function Home() {
     setSearchError("");
     setResult(null);
 
-    const cacheKey = `thue-ro-search-v2:${normalizeCacheKey(cleanValue)}`;
+    const cacheKey = `thue-ro-search-v5:${normalizeCacheKey(cleanValue)}`;
     let controller: AbortController | null = null;
     let timeoutId: number | null = null;
     let timedOut = false;
 
     try {
-      const cached = window.sessionStorage.getItem(cacheKey);
+      const cached = (() => {
+        try { return window.sessionStorage.getItem(cacheKey); } catch { return null; }
+      })();
       if (cached) {
         try {
           const payload = JSON.parse(cached) as TaxSearchResponse;
@@ -430,32 +442,36 @@ export default function Home() {
       ) : null}
 
       {result?.ingestion && !detail && !searching ? (
-        <IngestionLoadingPanel key={`${result.ingestion.number}:${result.retrieved_at}`} progress={result.ingestion} onReady={(number) => { void runSearch(number); }} />
+        <section id="search-result">
+          <IngestionLoadingPanel key={`${result.ingestion.number}:${result.retrieved_at}`} progress={result.ingestion} onReady={(number) => { void runSearch(number); }} />
+          {candidates[0] ? <a className="sourceLink candidateSource" href={candidates[0].action_url || candidates[0].source_url} target="_blank" rel="noreferrer">Mở bản công bố trong lúc tải ↗</a> : null}
+        </section>
       ) : null}
 
       {result && !(result.ingestion && !detail) ? (
         <section className="resultShell" id="search-result">
           {result.query_kind === "question" ? (
             <article className="answerPanel">
-              <p className="sectionLabel">Trả lời theo văn bản chính thức</p>
+              <p className="sectionLabel">Trả lời</p>
               <div className="directAnswer">{result.direct_answer}</div>
-              <div className="answerMeta"><span>Độ tin cậy {Math.round(result.confidence * 100)}%</span></div>
             </article>
           ) : null}
 
           {candidates.length ? (
             <article className="candidatePanel">
-              <p className="sectionLabel">{detail ? "Văn bản liên quan" : "Chọn đúng văn bản"}</p>
-              <h2>{detail ? "Các văn bản khác có liên quan đến câu hỏi" : result.direct_answer}</h2>
+              <h2>{result.query_kind === "question" ? "Văn bản để đối chiếu" : result.direct_answer}</h2>
               <div className="candidateList">
                 {candidates.map((candidate) => (
-                  <button className="candidateCard" type="button" key={candidate.id} onClick={() => chooseCandidate(candidate.number)}>
-                    <span className="candidateType">{candidate.type}</span>
-                    <strong>{candidate.number}</strong>
-                    <span className="candidateTitle">{candidate.title}</span>
-                    <span className="candidateMeta">{candidate.issuer} · {formatDate(candidate.issued_date)}</span>
-                    <span className="candidateAction">Mở toàn văn →</span>
-                  </button>
+                  <div className="candidateResult" key={candidate.id}>
+                    <button className="candidateCard" type="button" onClick={() => chooseCandidate(candidate.number)}>
+                      <span className="candidateType">{candidate.type}</span>
+                      <strong>{candidate.number}</strong>
+                      <span className="candidateTitle">{candidate.title}</span>
+                      <span className="candidateMeta">{candidate.issuer} · {formatDate(candidate.issued_date)}{candidate.status ? ` · ${statusLabel(candidate.status)}` : ""}</span>
+                      <span className="candidateAction">Mở toàn văn →</span>
+                    </button>
+                    <a className="sourceLink candidateSource" href={candidate.action_url || candidate.source_url} target="_blank" rel="noreferrer">Mở bản công bố ↗</a>
+                  </div>
                 ))}
               </div>
             </article>
@@ -467,7 +483,7 @@ export default function Home() {
                 <button className={`saveButton ${currentRecord?.bookmarked ? "saved" : ""}`} type="button" onClick={toggleBookmark}>
                   {currentRecord?.bookmarked ? "✓ Đã lưu" : "＋ Lưu"}
                 </button>
-                <div className="detailBadges"><span>{result.document.type}</span><span>{statusLabel(result.document.status)}</span></div>
+                <div className="detailBadges"><span>{result.document.type}</span><span>{result.document.status === "effective" && !result.document.status_source_url ? "Đã qua ngày có hiệu lực" : statusLabel(result.document.status)}</span></div>
                 <p className="documentKicker">{result.document.number}</p>
                 <h2>{result.document.title}</h2>
                 <dl className="facts">
@@ -478,6 +494,7 @@ export default function Home() {
                 <div className="headerActions">
                   <button className="listenButton" type="button" onClick={startOrResume} disabled={!readerItems.length}><span>▶</span>{currentRecord?.progress.provisionId ? "Nghe tiếp" : "Nghe từ đầu"}</button>
                   <a className="sourceLink" href={result.document.source_url} target="_blank" rel="noreferrer">Mở nguồn chính thức ↗</a>
+                  {result.document.status_source_url ? <a className="sourceLink" href={result.document.status_source_url} target="_blank" rel="noreferrer">Đối chiếu hiệu lực ↗</a> : null}
                 </div>
                 <DocumentVideoPanel documentNumber={result.document.number} />
               </header>
@@ -487,15 +504,67 @@ export default function Home() {
                   <div><p className="sectionLabel">Nguyên văn chính thức</p><h3>Toàn bộ nội dung văn bản</h3></div>
                 </div>
                 <div className="readerText">
-                  {readerItems.map((item, provisionIndex) => (
-                    <section className="legalProvision" key={item.id} id={`provision-${item.id}`}>
-                      <h4><span>{String(provisionIndex + 1).padStart(2, "0")}.</span>{item.title}</h4>
+                  {readerItems.map((item, provisionIndex) => {
+                    let recipientRow = 0;
+                    let signerRow = 0;
+                    return (
+                    <section className={`legalProvision reader-${item.section}`} key={item.id} id={`provision-${item.id}`}>
+                      <h4>{item.section === "body" ? <span>{String(provisionIndex + 1).padStart(2, "0")}.</span> : null}{item.title}</h4>
                       <div className="legalBlocks">
                         {item.blocks.map((block, blockIndex) => {
                           const speaking = audioVisible && audioPosition.provisionIndex === provisionIndex && audioPosition.blockIndex === blockIndex;
+                          const blockId = `legal-block-${provisionIndex}-${blockIndex}`;
+                          if (block.kind === "form-signature" || block.kind === "form-letterhead") {
+                            return (
+                              <button id={blockId} key={blockId} type="button" onClick={() => speakAt(provisionIndex, blockIndex)}
+                                className={`legalBlock form-columns ${block.kind}${speaking ? " speaking" : ""}`}>
+                                {block.columns.map((column, index) => (
+                                  <span key={index} className={column.aligned ? "form-column aligned" : "form-column"}>
+                                    {column.parts.map((part, partIndex) => (
+                                      <span key={partIndex} className={`form-part ${part.kind}`}>{part.text}</span>
+                                    ))}
+                                  </span>
+                                ))}
+                              </button>
+                            );
+                          }
+                          if (block.kind === "table") {
+                            const width = block.rows.reduce((max, row) => Math.max(max, row.length), 0);
+                            // A row span must stay within its table section.
+                            const spans = block.spans?.map((span) => ({
+                              ...span, rowSpan: span.row < block.headerRows
+                                ? Math.min(span.rowSpan, block.headerRows - span.row) : span.rowSpan,
+                            })) ?? [];
+                            const renderRow = (row: string[], rowIndex: number, isHeader: boolean) => (
+                              <tr key={rowIndex} className={row.some(Boolean) ? undefined : "blankTableRow"}>
+                                {Array.from({ length: width }, (_, columnIndex) => {
+                                  const span = spans.find((cell) => cell.row <= rowIndex && cell.row + cell.rowSpan > rowIndex
+                                    && cell.column <= columnIndex && cell.column + cell.colSpan > columnIndex);
+                                  if (span && (span.row !== rowIndex || span.column !== columnIndex)) return null;
+                                  const Cell = isHeader ? "th" : "td";
+                                  return <Cell key={columnIndex} rowSpan={span?.rowSpan} colSpan={span?.colSpan}
+                                    scope={isHeader && (span?.colSpan ?? 1) === 1 ? "col" : undefined}>{row[columnIndex] ?? ""}</Cell>;
+                                })}
+                              </tr>
+                            );
+                            return (
+                              <div id={blockId} className={`legalReaderTable legalBlock${speaking ? " speaking" : ""}`} key={blockId}>
+                                <div className="legalReaderTableScroll" tabIndex={0} role="region" aria-label="Bảng trong văn bản">
+                                  <table className={block.indexColumn ? "hasRowIndex" : undefined}>
+                                    {block.headerRows ? <thead>{block.rows.slice(0, block.headerRows).map((row, index) => renderRow(row, index, true))}</thead> : null}
+                                    <tbody>{block.rows.slice(block.headerRows).map((row, index) => renderRow(row, index + block.headerRows, false))}</tbody>
+                                  </table>
+                                </div>
+                                <button type="button" className="legalReaderTableAudio" onClick={() => speakAt(provisionIndex, blockIndex)}>Nghe bảng</button>
+                              </div>
+                            );
+                          }
                           return (
                             <button
-                              id={`legal-block-${provisionIndex}-${blockIndex}`}
+                              id={blockId}
+                              style={item.section === "signature"
+                                ? { gridRow: block.kind === "recipients" ? ++recipientRow : ++signerRow }
+                                : undefined}
                               className={`legalBlock ${block.kind} ${speaking ? "speaking" : ""}`}
                               type="button"
                               key={`${item.id}-${blockIndex}`}
@@ -507,7 +576,8 @@ export default function Home() {
                         })}
                       </div>
                     </section>
-                  ))}
+                    );
+                  })}
                 </div>
                 {result.document.verification_notes ? <p className="verificationNote">{result.document.verification_notes}</p> : null}
               </section>
@@ -516,6 +586,12 @@ export default function Home() {
             <article className="emptyResult">
               <h2>Chưa thể hiển thị toàn văn</h2>
               <p>{result.direct_answer}</p>
+              {result.official_lookup_url ? (
+                <a className="sourceLink" href={result.official_lookup_url} target="_blank" rel="noreferrer">Tra số hiệu ở nguồn chính thức ↗</a>
+              ) : null}
+              {result.query_normalized === "van ban thue moi nhat" ? (
+                <a className="sourceLink" href="https://congbao.chinhphu.vn/van-ban-dang-cong-bao/bo-tai-chinh-c10.htm" target="_blank" rel="noreferrer">Xem văn bản Bộ Tài chính trên Công báo ↗</a>
+              ) : null}
             </article>
           )}
 
@@ -527,7 +603,8 @@ export default function Home() {
 
       {!result && !searching ? (
         <section className="homeHint">
-          <p>Có thể nhập số hiệu đầy đủ, số hiệu rút gọn như “Thông tư 89”, hoặc đặt câu hỏi nghiệp vụ thuế bằng ngôn ngữ tự nhiên.</p>
+          <p>Có thể nhập số hiệu đầy đủ, số hiệu rút gọn như “Thông tư 89”, hoặc đặt câu hỏi nghiệp vụ thuế.</p>
+          <button type="button" className="sourceLink" onClick={() => chooseCandidate("Văn bản thuế mới nhất")}>Văn bản thuế mới nhất →</button>
         </section>
       ) : null}
 

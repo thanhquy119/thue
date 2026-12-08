@@ -1,3 +1,7 @@
+import { findExactGovernmentPublication } from "./latest-government-tax-feed.ts";
+import { findOfficialRegistryRecords } from "./official-effectivity-fetch.ts";
+import { reviewedPublicationSources } from "./reviewed-publications.ts";
+import { readFastTaxDiscoveryIndex } from "./fast-tax-discovery-store.ts";
 import { randomUUID } from "node:crypto";
 import { unstable_cache } from "next/cache";
 import { discoverOfficialSources } from "./discovery.ts";
@@ -250,7 +254,7 @@ function recordToSources(record: UnknownRecord, expectedNumber: string) {
   } satisfies DurableLegalSource));
 }
 
-async function fetchWithTimeout(url: string, init: RequestInit, timeoutMs = 20_000) {
+async function fetchWithTimeout(url: string, init: RequestInit, timeoutMs = 8_000) {
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), timeoutMs);
   try {
@@ -294,10 +298,29 @@ function exactLegacySources(number: string, sources: Awaited<ReturnType<typeof d
 }
 
 export async function discoverExactOfficialSources(number: string) {
-  const gazette = await discoverExactGazetteSources(number).catch(() => []);
-  const discovery = gazette.length ? [] : exactLegacySources(number, (await discoverOfficialSources(number)).sources);
+  const reviewed = reviewedPublicationSources(number);
+  if (reviewed.length) return reviewed;
+  const [gazette, discovery, registry, publicListings] = await Promise.all([
+    discoverExactGazetteSources(number).catch(() => []),
+    discoverOfficialSources(number).then((result) => exactLegacySources(number, result.sources)).catch(() => []),
+    findOfficialRegistryRecords(number).then((entries) => entries.map((entry): DurableLegalSource => ({
+      number,
+      title: entry.title ?? `Văn bản số ${number}`,
+      type: typeValue({}, number),
+      issuer: issuerValue({}, number),
+      issuedDate: entry.issuedDate,
+      effectiveDate: entry.effectiveDate ?? entry.effectivity.effectiveDate,
+      officialPageUrl: entry.recordUrl,
+      sourceUrl: entry.textUrl,
+      sourceLabel: "Cơ sở dữ liệu quốc gia về văn bản pháp luật",
+    }))),
+    findExactGovernmentPublication(number),
+  ]);
+  const indexed = gazette.length || discovery.length || registry.length || publicListings.length ? null :
+    (await readFastTaxDiscoveryIndex().catch(() => null))?.candidates[normalizeDocumentNumber(number)];
+
   const seen = new Set<string>();
-  return [...gazette, ...discovery]
+  return [...gazette, ...discovery, ...publicListings, ...registry, ...(indexed && isAllowedLegalSource(indexed.sourceUrl) ? [indexed] : [])]
     .filter((source) => {
       if (!source.sourceUrl || seen.has(source.sourceUrl)) return false;
       seen.add(source.sourceUrl);
@@ -321,29 +344,23 @@ function quotedOfficialUrls(html: string, pageUrl: string) {
   return urls;
 }
 
-async function expandPageSources(sources: DurableLegalSource[]) {
-  const expanded: DurableLegalSource[] = [];
-  for (const source of sources.slice(0, 12)) {
-    if (sourcePriority(source.sourceUrl) <= 3) {
-      expanded.push(source);
-      continue;
-    }
+async function expandPageSources(sources: DurableLegalSource[], signal: AbortSignal) {
+  const settled = await Promise.all(sources.slice(0, 6).map(async (source) => {
+    if (sourcePriority(source.sourceUrl) <= 3) return [source];
     try {
-      const fetched = await fetchDurableLegalBuffer(source.sourceUrl);
-      const mime = fetched.response.headers.get("content-type")?.toLocaleLowerCase("en") ?? "";
-      if (mime.includes("html")) {
-        const html = fetched.buffer.toString("utf8");
-        const attachments = Array.from(new Set([
-          ...extractOfficialAttachmentUrls(html, fetched.url),
-          ...quotedOfficialUrls(html, fetched.url),
-        ])).sort((left, right) => sourcePriority(left) - sourcePriority(right));
-        expanded.push(...attachments.map((sourceUrl) => ({ ...source, sourceUrl })));
-      }
+      const fetched = await fetchDurableLegalBuffer(source.sourceUrl, 0, signal);
+      if (!fetched.response.headers.get("content-type")?.toLowerCase().includes("html")) return [source];
+      const html = fetched.buffer.toString("utf8");
+      const attachments = new Set([
+        ...extractOfficialAttachmentUrls(html, fetched.url),
+        ...quotedOfficialUrls(html, fetched.url),
+      ]);
+      return [...[...attachments].map((sourceUrl) => ({ ...source, sourceUrl })), source];
     } catch {
-      // Keep the original source as the final fallback.
+      return [source];
     }
-    expanded.push(source);
-  }
+  }));
+  const expanded = settled.flat();
   const seen = new Set<string>();
   return expanded
     .filter((source) => {
@@ -392,12 +409,22 @@ function buildDocument(source: DurableLegalSource, extracted: DurableExtractedSo
 async function resolveExactOfficialDocumentUncached(number: string): Promise<ExactResolution> {
   const warnings: string[] = [];
   const initial = await discoverExactOfficialSources(number);
-  const sources = await expandPageSources(initial);
+  const stateUrl = !initial.length && durableStoreConfigured()
+    ? (await readDurableIngestionState(number).catch(() => null))?.sourceUrl
+    : null;
+  if (stateUrl && isAllowedLegalSource(stateUrl)) initial.push({
+    number, title: `Văn bản số ${number}`, type: typeValue({}, number), issuer: issuerValue({}, number),
+    issuedDate: null, effectiveDate: null, officialPageUrl: stateUrl, sourceUrl: stateUrl,
+    sourceLabel: "Tệp chính thức đã ghi nhận trong kho",
+  });
+  const sources = await expandPageSources(initial, AbortSignal.timeout(4_000));
+  const extractionBudget = AbortSignal.timeout(11_000);
   let queueSource: DurableLegalSource | null = sources[0] ?? null;
 
-  for (const source of sources.slice(0, 12)) {
+  for (const source of sources.slice(0, 8)) {
+    if (extractionBudget.aborted) break;
     try {
-      const extracted = await extractDurableLegalSource(source.sourceUrl);
+      const extracted = await extractDurableLegalSource(source.sourceUrl, AbortSignal.any([extractionBudget, AbortSignal.timeout(4_000)]));
       if (extracted.requiresOcr) {
         queueSource = source;
         warnings.push(`${source.number}: tệp chính thức là PDF scan cần OCR nền.`);
@@ -427,9 +454,19 @@ async function resolveExactOfficialDocumentUncached(number: string): Promise<Exa
   return { document: null, source: queueSource, warnings: Array.from(new Set(warnings)) };
 }
 
+class ExactResolutionUnavailable extends Error {
+  constructor(readonly resolution: ExactResolution) {
+    super("Chưa xác minh được toàn văn trong lượt tra cứu.");
+  }
+}
+
 const cachedExactDocument = unstable_cache(
-  resolveExactOfficialDocumentUncached,
-  ["thue-ro-exact-official-document-v2"],
+  async (number: string) => {
+    const resolution = await resolveExactOfficialDocumentUncached(number);
+    if (!resolution.document) throw new ExactResolutionUnavailable(resolution);
+    return resolution;
+  },
+  ["thue-ro-exact-official-document-v4"],
   { revalidate: DOCUMENT_REVALIDATE_SECONDS, tags: ["official-legal-documents"] },
 );
 
@@ -441,6 +478,7 @@ export async function resolveExactOfficialDocument(number: string) {
   try {
     return await cachedExactDocument(normalizeFullNumber(number));
   } catch (error) {
+    if (error instanceof ExactResolutionUnavailable) return error.resolution;
     if (!incrementalCacheUnavailable(error)) throw error;
     return resolveExactOfficialDocumentUncached(normalizeFullNumber(number));
   }
@@ -524,6 +562,7 @@ function candidate(source: DurableLegalSource): SearchCandidate {
     issued_date: source.issuedDate,
     source_url: source.officialPageUrl || source.sourceUrl,
     source_label: source.sourceLabel,
+    action_url: source.officialPageUrl || source.sourceUrl,
   };
 }
 

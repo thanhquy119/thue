@@ -164,6 +164,24 @@ function asksHistoricalPeriod(normalized: string) {
   return years.some((year) => Number(year) <= 2025);
 }
 
+function indirectTaxOverview(query: string, normalized: string) {
+  if (!/\bthue gian thu\b/.test(normalized)) return null;
+  const scope = normalized.replace(/\b(?:thue gian thu|tai viet nam|o viet nam|nam 2026|hien nay|hien hanh|hien tai|nhu the nao|co nhung loai nao|cac loai|bao gom|gom|nhung loai nao|quy dinh phap luat|quy dinh|la gi|khai niem|giai thich|tong quan|cho vi du|vi du|tim hieu|noi ve|va|ve|duoc|nhu|the nao|ra sao)\b/g, "")
+    .replace(/[\s.-]+/g, "");
+  if (scope) return null;
+  return response(
+    query,
+    "Thuế gián thu là cách gọi nhóm thuế được thu qua hàng hóa, dịch vụ. Chủ thể có nghĩa vụ kê khai, nộp thuế được xác định theo từng luật. Chi phí thuế có thể được chuyển vào giá mà người mua trả. Chẳng hạn, khi mua hàng chịu thuế GTGT, người mua có thể thấy khoản thuế này trên hóa đơn.\n\n" +
+      "• Thuế giá trị gia tăng (GTGT) tính trên giá trị tăng thêm của hàng hóa, dịch vụ trong quá trình từ sản xuất, lưu thông đến tiêu dùng. Tra Điều 2–4 về khái niệm và đối tượng, Điều 7–9 về căn cứ tính, giá tính và thuế suất trong Văn bản hợp nhất 114/VBHN-VPQH.\n\n" +
+      "• Thuế tiêu thụ đặc biệt áp dụng cho những hàng hóa, dịch vụ được liệt kê trong luật, chẳng hạn bia và thuốc lá. Tra Điều 2 về đối tượng chịu thuế, Điều 4 về người nộp thuế và Điều 5–8 về cách tính trong Văn bản hợp nhất 111/VBHN-VPQH.\n\n" +
+      "Để xác định mức thuế cụ thể, cần biết hàng hóa hoặc dịch vụ, loại giao dịch và thời điểm phát sinh.",
+    [
+      candidate("verified-114-vbhn-vpqh", "114/VBHN-VPQH", "Hợp nhất Luật Thuế giá trị gia tăng", "Văn bản hợp nhất", "Văn phòng Quốc hội", "2026-05-20", "https://congbao.chinhphu.vn/van-ban/van-ban-hop-nhat-so-114-vbhn-vpqh-469597.htm"),
+      candidate("verified-111-vbhn-vpqh", "111/VBHN-VPQH", "Hợp nhất Luật Thuế tiêu thụ đặc biệt", "Văn bản hợp nhất", "Văn phòng Quốc hội", "2026-05-20", "https://congbao.chinhphu.vn/van-ban/van-ban-hop-nhat-so-111-vbhn-vpqh-469594.htm"),
+    ],
+  );
+}
+
 function isBroadRegistrationOverviewQuestion(normalized: string) {
   const asksRegistration = /\b(?:dang ky thue|quy dinh dang ky thue|thu tuc dang ky thue)\b/.test(normalized);
   const asksOverview = /\b(?:quy dinh|nhu the nao|tong quan|diem moi|nam 2026|hien nay|hien hanh)\b/.test(normalized);
@@ -211,6 +229,9 @@ function rentalRegistrationResponse(query: string) {
 export function verifiedQuestionResponse(query: string): TaxSearchResponse | null {
   const normalized = normalize(query);
   if (asksHistoricalPeriod(normalized)) return null;
+
+  const indirectTax = indirectTaxOverview(query, normalized);
+  if (indirectTax) return indirectTax;
 
   if (isBroadRegistrationOverviewQuestion(normalized)) return registrationOverviewResponse(query);
 

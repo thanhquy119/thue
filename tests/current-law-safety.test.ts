@@ -80,7 +80,8 @@ test("document age alone never disqualifies a verified effective law", () => {
 });
 
 test("historical and legal-relationship questions may inspect non-current documents", () => {
-  assert.equal(currentLawDecision("Tại thời điểm năm 2012 quy định ra sao?", document("expired")).allowed, true);
+  assert.equal(currentLawDecision("Tại thời điểm năm 2014 quy định ra sao?", document("expired")).allowed, true);
+  assert.equal(currentLawDecision("Tại thời điểm năm 2012 quy định ra sao?", document("effective")).allowed, false);
   assert.equal(currentLawDecision("Văn bản nào thay thế Luật 10/2012/QH13?", document("unknown")).allowed, true);
 });
 

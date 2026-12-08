@@ -1,3 +1,4 @@
+import { inactiveLegalStatus } from "./legal-effectivity.ts";
 import { buildAnchoredEvidence } from "./anchored-evidence.ts";
 import {
   blockedCurrentLawResponse,
@@ -24,6 +25,7 @@ function normalizedIdentifier(value: string) {
 
 export function referenceMatchesDocument(reference: AnchoredReference, document: DocumentDetail) {
   const identifier = normalizedIdentifier(document.number);
+  if (reference.suffix && identifier !== normalizedIdentifier(`${reference.number}/${reference.year}/${reference.suffix}`)) return false;
   const type = normalizeLegalQuery(document.type);
   return (
     new RegExp(`(?:^|[^0-9])${reference.number}(?:/|[^0-9]|$)`).test(identifier) &&
@@ -68,6 +70,8 @@ function candidateFromDocument(document: DocumentDetail): SearchCandidate {
     issued_date: document.issued_date,
     source_url: document.source_url,
     source_label: document.source_label,
+    status: document.status,
+    status_source_url: document.status_source_url,
   };
 }
 
@@ -77,9 +81,7 @@ export async function answerQuestionFromAnchors(
 ): Promise<TaxSearchResponse> {
   const retrievedAt = new Date().toISOString();
   const currentSelection = currentLawDocuments(query, documents);
-  const usableDocuments = requiresCurrentEffectiveLaw(query)
-    ? currentSelection.eligible
-    : documents;
+  const usableDocuments = currentSelection.eligible.filter((document) => !inactiveLegalStatus(document.status));
   const primary = usableDocuments[0] ?? null;
 
   if (requiresCurrentEffectiveLaw(query) && documents.length > 0 && !primary) {

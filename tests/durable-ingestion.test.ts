@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
+import { hasUsableLegalDocumentText } from "../lib/legal/document-quality.ts";
 import {
   documentStorageKey,
   extractionPriority,
@@ -86,6 +87,18 @@ test("accepts zero-padded Vietnamese dates preserved by OCR", () => {
     });
     assert.equal(result.accepted, true, date);
   }
+});
+
+test("uses the exact number and date in a consolidated law's authentication block", () => {
+  const body = "LUẬT THUẾ TIÊU THỤ ĐẶC BIỆT\nĐiều 1. Phạm vi điều chỉnh\nĐiều 2. Đối tượng chịu thuế\n"
+    + "Nội dung hợp nhất của văn bản. ".repeat(1_100);
+  const authentication = "\nVĂN PHÒNG QUỐC HỘI\nSố: 111/VBHN-VPQH\nXÁC THỰC VĂN BẢN HỢP NHẤT\nHà Nội, ngày 20 tháng 5 năm 2026\nCHỦ NHIỆM";
+  const input = { expectedNumber: "111/VBHN-VPQH", issuedDate: "2026-05-20", extractionMethod: "docx" as const, qualityScore: 0.9 };
+  assert.equal(validateDurableLegalText({ ...input, text: body + authentication }).accepted, true);
+  assert.equal(hasUsableLegalDocumentText(body + authentication, input.expectedNumber), true);
+  assert.equal(validateDurableLegalText({ ...input, expectedNumber: "114/VBHN-VPQH", text: body + authentication }).accepted, false);
+  const reference = authentication.replace("Số:", "Tham khảo văn bản số");
+  assert.equal(hasUsableLegalDocumentText(body + reference, input.expectedNumber), false);
 });
 
 test("requires review when one OCR page is missing", () => {
