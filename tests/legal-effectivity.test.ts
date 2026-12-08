@@ -13,6 +13,9 @@ test("status uses explicit identity metadata and Vietnam dates at the midnight b
   assert.equal(legalStatusOnDate(fields, vietnamLegalDate(new Date("2026-11-30T17:00:00Z"))), "expired");
   assert.equal(knownInactiveLegalNumber("38/2019/QH14", "2026-06-30"), false);
   assert.equal(knownInactiveLegalNumber("38/2019/QH14", "2026-07-01"), true);
+  assert.equal(knownInactiveLegalNumber("86/2024/TT-BTC", "2026-06-30"), false);
+  assert.equal(knownInactiveLegalNumber("86/2024/TT-BTC", "2026-07-01"), true);
+  assert.equal(knownInactiveLegalNumber("90/2026/TT-BTC", "2026-07-01"), false);
 });
 
 test("start dates and repeal clauses about another document do not certify status", () => {

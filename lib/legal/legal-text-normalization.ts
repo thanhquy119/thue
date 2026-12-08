@@ -39,3 +39,15 @@ export function normalizeLegalDocumentText(value: string) {
 
   return text;
 }
+
+export function consolidationAuthentication(text: string, number: string) {
+  const compact = (value: string) => value.replace(/\s+/gu, "").toLocaleUpperCase("vi");
+  const expected = compact(number);
+  if (!/\/VBHN-/u.test(expected)) return "";
+  const tail = text.slice(-8_000);
+  const mark = /XÁC\s+THỰC\s+VĂN\s+BẢN\s+HỢP\s+NHẤT/iu.exec(tail);
+  if (!mark) return "";
+  const section = tail.slice(Math.max(0, mark.index - 250), mark.index + 550);
+  const stated = /Số\s*:\s*(\d+\s*\/\s*(?:\d{4}\s*\/\s*)?VBHN-[\p{L}\d-]+)/iu.exec(section)?.[1];
+  return stated && compact(stated) === expected ? section : "";
+}

@@ -1,5 +1,6 @@
 import { looksLikeGovernmentPortalShell } from "./document-quality.ts";
 import { MINIMUM_DURABLE_OCR_PAGE_SCORE } from "./durable-ocr-retry.ts";
+import { consolidationAuthentication } from "./legal-text-normalization.ts";
 
 export type DurableIngestionStatus = "processing" | "ready" | "needs_review" | "failed";
 
@@ -162,7 +163,8 @@ function articleHeadingNumbers(text: string) {
 export function validateDurableLegalText(input: DurableValidationInput): DurableValidationResult {
   const text = input.text.trim();
   const warnings: string[] = [];
-  const normalizedOpening = normalizeText(text.slice(0, 30_000)).replace(/\s+/g, "");
+  const authentication = consolidationAuthentication(text, input.expectedNumber);
+  const normalizedOpening = normalizeText(text.slice(0, 30_000) + "\n" + authentication).replace(/\s+/g, "");
   const expectedNumber = normalizeDocumentNumber(input.expectedNumber);
   const legalMarkers = text.match(/^\s*(?:Điều|Chương|Mục|Khoản)\s+[0-9IVXLC]+/gimu)?.length ?? 0;
   const articleMarkers = text.match(/^\s*Điều\s+\d+[a-zA-Z]?\b/gimu)?.length ?? 0;
@@ -182,7 +184,7 @@ export function validateDurableLegalText(input: DurableValidationInput): Durable
   if (expectedNumber && !normalizedOpening.includes(expectedNumber)) {
     warnings.push(`Không tìm thấy đúng số hiệu ${input.expectedNumber} trong phần đầu toàn văn.`);
   }
-  const normalizedText = normalizeText(text.slice(0, 20_000));
+  const normalizedText = normalizeText(text.slice(0, 20_000) + "\n" + authentication);
   const expectedDateSignals = dateSignals(input.issuedDate);
   if (expectedDateSignals.length && !expectedDateSignals.some((signal) => normalizedText.includes(signal))) {
     warnings.push(`Không xác nhận được ngày ban hành ${input.issuedDate} trong phần đầu văn bản.`);

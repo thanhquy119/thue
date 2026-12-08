@@ -61,7 +61,7 @@ export function officialEffectivityFromFields(raw: string, sourceUrl?: string): 
   }
 }
 
-// Explicit, dated entries from the Ministry of Finance's published consolidation inventory.
+// Expiration dates confirmed in published replacement provisions and Ministry of Finance records.
 const PUBLISHED_EXPIRATIONS: Readonly<Record<string, string>> = {
   "78/2006/QH11": "2020-07-01",
   "21/2012/QH13": "2020-07-01",
@@ -69,6 +69,8 @@ const PUBLISHED_EXPIRATIONS: Readonly<Record<string, string>> = {
   // Article 18 of 48/2024/QH15 and Articles 52–53 of 108/2025/QH15.
   "13/2008/QH12": "2025-07-01",
   "38/2019/QH14": "2026-07-01",
+  // Clause 1, Article 38 of Circular 90/2026/TT-BTC.
+  "86/2024/TT-BTC": "2026-07-01",
 };
 
 export function knownInactiveLegalNumber(number: string, day = vietnamLegalDate()) {
